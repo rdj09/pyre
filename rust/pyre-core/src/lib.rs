@@ -3,6 +3,7 @@
 
 pub mod claims;
 pub mod curve_fitting;
+pub mod exposure_curves;
 pub mod exposures;
 pub mod simulation;
 pub mod treaty;

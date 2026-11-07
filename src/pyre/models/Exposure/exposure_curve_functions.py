@@ -1,5 +1,5 @@
 from enum import Enum, auto
-from math import log, exp
+from ... import _core
 from typing import Any, Dict, Union
 
 
@@ -102,23 +102,11 @@ class swissRe_c_values(Enum):
 def mixed_exponential_curve(
     parameters_mus: list[float], parameter_weights: list[float], curve_position_value: float
 ) -> float:
-    """_summary_
+    """Mixed exponential limited-severity curve (zero-mu components are skipped).
 
-        citation: https://www.casact.org/sites/default/files/database/proceed_proceed99_99578.pdf
-    Args:
-        parameters_mus (list[float]): _description_
-        parameter_weights (list[float]): _description_
-        curve_position_value (float): _description_
-
-    Returns:
-        float: _description_
+    citation: https://www.casact.org/sites/default/files/database/proceed_proceed99_99578.pdf
     """
-    total_limited_severity = 0
-    for mu, weight in zip(parameters_mus, parameter_weights):
-        if mu != 0:
-            contributing_limiting_severity = (1 - exp((-1 / mu) * curve_position_value)) * mu
-            total_limited_severity += contributing_limiting_severity * weight
-    return total_limited_severity
+    return _core.mixed_exponential_curve(parameters_mus, parameter_weights, curve_position_value)
 
 
 def mbbefd_curve(curve: Union[swissRe_c_values, float], curve_position: float) -> float:
@@ -133,31 +121,13 @@ def mbbefd_curve(curve: Union[swissRe_c_values, float], curve_position: float) -
     Returns:
         float: The calculated curve value
     """
-    # Extract the c-value - either from enum or use the float directly
     c_value = curve.value if isinstance(curve, swissRe_c_values) else curve
-
-    # Calculate using the c-value
-    b = exp(3.1 - 0.15 * (1 + c_value) * c_value)
-    g = exp((0.78 + 0.12 * c_value) * c_value)
-    return log(((g - 1) * b + (1 - b * g) * b**curve_position) / (1 - b)) / log(b * g)
+    return _core.mbbefd_curve_c(c_value, curve_position)
 
 
 def riebesell_curve(attachment: float, limit: float, z_value: float, base_limit: float):
-    """_summary_
-
-    Args:
-        attachment (float): _description_
-        limit (float): _description_
-        z_value (float): _description_
-        base_limit (float): _description_
-
-    Returns:
-        _type_: _description_
-    """
-    if limit is None:
-        return ((attachment) / base_limit) ** log(1 + z_value, 2)
-    else:
-        return ((attachment + limit) / base_limit) ** log(1 + z_value, 2)
+    """Riebesell curve; ``limit=None`` evaluates at ``attachment`` alone."""
+    return _core.riebesell_curve(attachment, limit, z_value, base_limit)
 
 
 exposure_curve_calculation = {
@@ -165,6 +135,27 @@ exposure_curve_calculation = {
     ExposureCurveType.MIXED_EXPONENTIAL: mixed_exponential_curve,
     ExposureCurveType.MBBEFD: mbbefd_curve,
 }
+
+
+def resolve_curve(curve_type: ExposureCurveType, parameters: Dict[str, Any]) -> tuple:
+    """Resolve ``(curve_type, parameters)`` to the tuple `_core.exposure_layer_shares` takes.
+
+    Riebesell is evaluated at attachment ``position * base_limit`` with no limit, as in
+    `calculate_curve`.
+    """
+    if curve_type not in exposure_curve_calculation:
+        raise ValueError(f"Unsupported curve type: {curve_type}")
+    if curve_type == ExposureCurveType.MBBEFD:
+        curve = parameters["curve"]
+        return ("MBBEFD", curve.value if isinstance(curve, swissRe_c_values) else curve)
+    if curve_type == ExposureCurveType.MIXED_EXPONENTIAL:
+        return (
+            "MIXED_EXPONENTIAL",
+            parameters["parameters_mus"],
+            parameters["parameter_weights"],
+        )
+    return ("RIEBESELL", parameters["z_value"], parameters["base_limit"])
+
 
 def calculate_curve(
     curve_type: ExposureCurveType, parameters: Dict[str, Any], position: float

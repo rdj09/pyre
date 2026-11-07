@@ -9,6 +9,7 @@ use pyre_core::treaty::LayerSpec;
 use crate::convert::core_err;
 use crate::treaty::RILayer;
 use pyre_core::curve_fitting::{self, CurveError};
+use pyre_core::exposure_curves::{self, CurveError as ExpoCurveError, CurveSpec};
 
 /// Map a kernel error to the Python exception (type and message) the old code raised.
 pub(crate) fn curve_err(e: CurveError) -> PyErr {
@@ -176,6 +177,95 @@ fn tail_measure(
         .ok_or_else(|| PyValueError::new_err("tail_measure of an empty list"))
 }
 
+/// Map an exposure-curve kernel error to the Python exception the old code raised.
+fn expo_err(e: ExpoCurveError) -> PyErr {
+    let msg = e.to_string();
+    match e {
+        ExpoCurveError::Domain => PyValueError::new_err(msg),
+        ExpoCurveError::Range | ExpoCurveError::PowRange => PyOverflowError::new_err(msg),
+        ExpoCurveError::ZeroDiv | ExpoCurveError::ZeroPowNeg => PyZeroDivisionError::new_err(msg),
+    }
+}
+
+#[pyfunction]
+fn mbbefd_curve_c(c: f64, curve_position: f64) -> PyResult<f64> {
+    exposure_curves::mbbefd_curve_c(c, curve_position).map_err(expo_err)
+}
+
+#[pyfunction]
+fn mixed_exponential_curve(
+    parameters_mus: Vec<f64>,
+    parameter_weights: Vec<f64>,
+    curve_position_value: f64,
+) -> PyResult<f64> {
+    exposure_curves::mixed_exponential_curve(
+        &parameters_mus,
+        &parameter_weights,
+        curve_position_value,
+    )
+    .map_err(expo_err)
+}
+
+#[pyfunction]
+fn riebesell_curve(
+    attachment: f64,
+    limit: Option<f64>,
+    z_value: f64,
+    base_limit: f64,
+) -> PyResult<f64> {
+    exposure_curves::riebesell_curve(attachment, limit, z_value, base_limit).map_err(expo_err)
+}
+
+#[pyfunction]
+fn pareto_limited_severity(x: f64, alpha: f64, x_m: f64) -> PyResult<f64> {
+    let _ = x_m; // unused by the formula, kept for signature parity
+    exposure_curves::pareto_limited_severity(x, alpha).map_err(expo_err)
+}
+
+#[pyfunction]
+fn pareto_ilf(limit_1: f64, limit_2: f64, alpha: f64, x_m: f64) -> PyResult<f64> {
+    let _ = x_m;
+    exposure_curves::pareto_ilf(limit_1, limit_2, alpha).map_err(expo_err)
+}
+
+#[pyfunction]
+fn power_ilf(limit: Option<f64>, basic_limit: f64, power_parameter: f64) -> PyResult<f64> {
+    exposure_curves::power_ilf(limit, basic_limit, power_parameter).map_err(expo_err)
+}
+
+/// Shares of one policy `(attachment, limit)` ceded to each `(occ_attachment, occ_limit)`
+/// layer. `curve` is `("MBBEFD", c)`, `("MIXED_EXPONENTIAL", mus, weights)` or
+/// `("RIEBESELL", z_value, base_limit)`.
+#[pyfunction]
+fn exposure_layer_shares(
+    curve: &Bound<'_, pyo3::types::PyTuple>,
+    policy_attachment: f64,
+    policy_limit: f64,
+    layers: Vec<(f64, f64)>,
+) -> PyResult<Vec<f64>> {
+    let kind: String = curve.get_item(0)?.extract()?;
+    let spec = match kind.as_str() {
+        "MBBEFD" => CurveSpec::Mbbefd {
+            c: curve.get_item(1)?.extract()?,
+        },
+        "MIXED_EXPONENTIAL" => CurveSpec::MixedExponential {
+            mus: curve.get_item(1)?.extract()?,
+            weights: curve.get_item(2)?.extract()?,
+        },
+        "RIEBESELL" => CurveSpec::Riebesell {
+            z_value: curve.get_item(1)?.extract()?,
+            base_limit: curve.get_item(2)?.extract()?,
+        },
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "Unsupported curve type: {other}"
+            )))
+        }
+    };
+    exposure_curves::exposure_layer_shares(&spec, policy_attachment, policy_limit, &layers)
+        .map_err(expo_err)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(linear_regression, m)?)?;
     m.add_function(wrap_pyfunction!(exponential_fit, m)?)?;
@@ -187,5 +277,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(assess_error_assumptions, m)?)?;
     m.add_function(wrap_pyfunction!(simulate_ceded_losses, m)?)?;
     m.add_function(wrap_pyfunction!(tail_measure, m)?)?;
+    m.add_function(wrap_pyfunction!(mbbefd_curve_c, m)?)?;
+    m.add_function(wrap_pyfunction!(mixed_exponential_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(riebesell_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(pareto_limited_severity, m)?)?;
+    m.add_function(wrap_pyfunction!(pareto_ilf, m)?)?;
+    m.add_function(wrap_pyfunction!(power_ilf, m)?)?;
+    m.add_function(wrap_pyfunction!(exposure_layer_shares, m)?)?;
     Ok(())
 }

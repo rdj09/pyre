@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
-from .exposure_curve_functions import ExposureCurveType, calculate_curve
+from ... import _core
+from .exposure_curve_functions import ExposureCurveType, calculate_curve, resolve_curve
 from ...exposures.exposures import Exposures
 from ...treaty.contracts import RIContract
 
@@ -173,49 +174,18 @@ class ExposureModel:
         # Extract policy values
         policy_attachment = exposure.exposure_values.attachment_point
         policy_limit = exposure.exposure_values.limit
-        total_insured_value = policy_attachment + policy_limit
 
-        # Extract treaty layer values (for each layer in the contract)
-        shares_by_layer = {}
-
-        for layer in self._ri_contract.layers:
-            treaty_layer_attachment = layer.occurrence_attachment
-            treaty_layer_limit = layer.occurrence_limit
-
-            # Calculate treaty layer bottom and top
-            treaty_bottom = min(policy_attachment + treaty_layer_attachment, total_insured_value)
-
-            if treaty_layer_limit + treaty_layer_attachment < policy_limit:
-                treaty_top = policy_attachment + treaty_layer_limit + treaty_layer_attachment
-            else:
-                treaty_top = total_insured_value
-
-            # TODO: below is not general for all function very much mbbefd curve input expectations.
-            curve_position_policy_lower = self.calculate_exposure_curve(
-                self._selected_curve,
-                self._curve_parameters,
-                policy_attachment / total_insured_value,
-            )
-            curve_position_policy_higher = self.calculate_exposure_curve(
-                self._selected_curve,
-                self._curve_parameters,
-                total_insured_value / total_insured_value,  # This equals 1.0
-            )
-            curve_position_treaty_lower = self.calculate_exposure_curve(
-                self._selected_curve,
-                self._curve_parameters,
-                treaty_bottom / total_insured_value,
-            )
-            curve_position_treaty_higher = self.calculate_exposure_curve(
-                self._selected_curve, self._curve_parameters, treaty_top / total_insured_value
-            )
-
-            share = (curve_position_treaty_higher - curve_position_treaty_lower) / (
-                curve_position_policy_higher - curve_position_policy_lower
-            )
-            shares_by_layer[layer.layer_id] = share
-
-        return shares_by_layer
+        layers = list(self._ri_contract.layers)
+        if not layers:
+            return {}
+        curve = resolve_curve(self._selected_curve, self._curve_parameters)
+        shares = _core.exposure_layer_shares(
+            curve,
+            policy_attachment,
+            policy_limit,
+            [(layer.occurrence_attachment, layer.occurrence_limit) for layer in layers],
+        )
+        return {layer.layer_id: share for layer, share in zip(layers, shares, strict=True)}
 
     def calculate_all_shares(self) -> Dict[str, Dict[int, float]]:
         """Run _calculate_single_exposure_share for every exposure in self._exposures.

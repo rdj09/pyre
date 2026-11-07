@@ -445,3 +445,27 @@ def simulate_ceded_losses(
     entropy. Releases the GIL while sampling."""
 
 def tail_measure(losses: Sequence[float], confidence: float, use_tvar: bool) -> float: ...
+
+def mbbefd_curve_c(c: float, curve_position: float) -> float: ...
+def mixed_exponential_curve(
+    parameters_mus: Sequence[float],
+    parameter_weights: Sequence[float],
+    curve_position_value: float,
+) -> float: ...
+def riebesell_curve(
+    attachment: float, limit: float | None, z_value: float, base_limit: float
+) -> float: ...
+def pareto_limited_severity(x: float, alpha: float, x_m: float) -> float: ...
+def pareto_ilf(limit_1: float, limit_2: float, alpha: float, x_m: float) -> float: ...
+def power_ilf(limit: float | None, basic_limit: float, power_parameter: float) -> float: ...
+def exposure_layer_shares(
+    curve: tuple[Any, ...],
+    policy_attachment: float,
+    policy_limit: float,
+    layers: Sequence[tuple[float, float]],
+) -> list[float]:
+    """Share of each ``(occurrence_attachment, occurrence_limit)`` layer on one policy.
+
+    ``curve`` is ``("MBBEFD", c)``, ``("MIXED_EXPONENTIAL", mus, weights)`` or
+    ``("RIEBESELL", z_value, base_limit)``. Returns shares in layer order.
+    """

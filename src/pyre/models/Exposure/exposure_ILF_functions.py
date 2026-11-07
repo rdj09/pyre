@@ -1,18 +1,23 @@
+from ... import _core
+
+
+def _is_scalar(value) -> bool:
+    # numpy scalars subclass float; arrays (used by the ILF plotting/fitting code) do not.
+    return value is None or isinstance(value, (int, float))
+
+
 def pareto_limited_severity(x, alpha: float, x_m: float) -> float:
     if x <= 0:
         return 0.0
-    else:
-        return 1 - (alpha / (alpha + x)) ** (alpha - 1)
+    return _core.pareto_limited_severity(x, alpha, x_m)
 
 
 def pareto_ilf(limit_1: float, limit_2: float, alpha: float, x_m: float) -> float:
-    return pareto_limited_severity(limit_2, alpha, x_m) / pareto_limited_severity(
-        limit_1, alpha, x_m
-    )
+    return _core.pareto_ilf(limit_1, limit_2, alpha, x_m)
 
 
 def power_ilf(limit: float, basic_limit: float, power_parameter: float) -> float:
-    if limit is None:
-        return 0.0
-    else:
-        return (limit / basic_limit) ** power_parameter
+    if _is_scalar(limit):
+        return _core.power_ilf(limit, basic_limit, power_parameter)
+    # Array-valued limits (numpy) keep the elementwise Python formula.
+    return (limit / basic_limit) ** power_parameter
