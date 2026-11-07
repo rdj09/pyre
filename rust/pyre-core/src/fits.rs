@@ -308,6 +308,31 @@ mod tests {
     }
 
     #[test]
+    fn lgamma_matches_cpython_math_lgamma() {
+        // Expected values from CPython 3.12 `repr(math.lgamma(x))`.
+        let table = [
+            (0.5, 0.5723649429247004),
+            (1.0, 0.0),
+            (2.5, 0.2846828704729196),
+            (10.0, 12.801827480081467),
+            (1e5, 1051287.7089736566),
+            (171.5, 709.1431630309282),
+            (-1.5, 0.8600470153764812),
+        ];
+        for (x, want) in table {
+            let got = lgamma(x).unwrap();
+            if want == 0.0 {
+                assert_eq!(got, 0.0, "lgamma({x})");
+            } else {
+                assert!(
+                    ((got - want) / want).abs() <= 1e-12,
+                    "lgamma({x}) = {got}, want {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn lognormal_golden() {
         let f = fit_lognormal(&SEV).unwrap();
         close(param(&f, "mu"), 12.336379279644612);
