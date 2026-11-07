@@ -2,9 +2,11 @@
 //! `pyre-py` crate wraps this for Python as `pyre._core`.
 
 pub mod claims;
+pub mod credibility;
 pub mod curve_fitting;
 pub mod exposure_curves;
 pub mod exposures;
+pub mod fits;
 pub mod simulation;
 pub mod treaty;
 pub mod trending;

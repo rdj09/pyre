@@ -1,8 +1,7 @@
 from dataclasses import dataclass
-from math import lgamma, log, pi, sqrt
-from statistics import mean, pvariance
 from typing import Any, Dict, List, Union
 
+from ... import _core
 from ...enums import FrequencyDistribution, SeverityDistribution
 from ...models.Experience.experience_preparer import ExperienceModelData
 
@@ -84,18 +83,10 @@ class SeverityFit:
 
         See Klugman, Panjer & Willmot, *Loss Models*, 4th ed., Ch. 13 §13.2.
         """
-        m = mean(data)
-        v = pvariance(data, mu=m)
-        mu = log(m**2 / sqrt(v + m**2))
-        sigma = sqrt(log(v / m**2 + 1))
-        log_likelihood = sum(
-            -log(x) - log(sigma) - 0.5 * log(2 * pi) - (log(x) - mu) ** 2 / (2 * sigma**2)
-            for x in data
-        )
-        aic = 2 * 2 - 2 * log_likelihood
+        parameters, log_likelihood, aic = _core.fit_lognormal(data)
         return FitResult(
             distribution=SeverityDistribution.LOGNORMAL,
-            parameters={"mu": mu, "sigma": sigma},
+            parameters=parameters,
             log_likelihood=log_likelihood,
             aic=aic,
         )
@@ -106,16 +97,10 @@ class SeverityFit:
 
         See Klugman, Panjer & Willmot, *Loss Models*, 4th ed., Ch. 13 §13.2.
         """
-        n = len(data)
-        x_m = min(data)
-        alpha = n / sum(log(x / x_m) for x in data)
-        log_likelihood = (
-            n * log(alpha) + n * alpha * log(x_m) - (alpha + 1) * sum(log(x) for x in data)
-        )
-        aic = 2 * 2 - 2 * log_likelihood
+        parameters, log_likelihood, aic = _core.fit_pareto(data)
         return FitResult(
             distribution=SeverityDistribution.PARETO,
-            parameters={"alpha": alpha, "x_m": x_m},
+            parameters=parameters,
             log_likelihood=log_likelihood,
             aic=aic,
         )
@@ -174,12 +159,10 @@ class FrequencyFit:
 
         See Klugman, Panjer & Willmot, *Loss Models*, 4th ed., Ch. 13 §13.2.
         """
-        lambda_hat = mean(data)
-        log_likelihood = sum(-lambda_hat + k * log(lambda_hat) - lgamma(k + 1) for k in data)
-        aic = 2 * 1 - 2 * log_likelihood
+        parameters, log_likelihood, aic = _core.fit_poisson(data)
         return FitResult(
             distribution=FrequencyDistribution.POISSON,
-            parameters={"lambda": lambda_hat},
+            parameters=parameters,
             log_likelihood=log_likelihood,
             aic=aic,
         )
@@ -204,27 +187,10 @@ class FrequencyFit:
         ``p_hat`` falls outside ``(0, 1)`` and ``r_hat`` is non-positive).
         Raises ``ValueError`` when the sample is not overdispersed.
         """
-        m = mean(data)
-        v = pvariance(data, mu=m)
-        if v <= m:
-            raise ValueError(
-                "Negative Binomial method-of-moments fit requires overdispersed "
-                f"data (sample variance {v} must exceed sample mean {m})"
-            )
-        p_hat = m / v
-        r_hat = m * p_hat / (1 - p_hat)
-        log_likelihood = sum(
-            lgamma(r_hat + k)
-            - lgamma(r_hat)
-            - lgamma(k + 1)
-            + r_hat * log(p_hat)
-            + k * log(1 - p_hat)
-            for k in data
-        )
-        aic = 2 * 2 - 2 * log_likelihood
+        parameters, log_likelihood, aic = _core.fit_negative_binomial(data)
         return FitResult(
             distribution=FrequencyDistribution.NEGATIVE_BINOMIAL,
-            parameters={"r": r_hat, "p": p_hat},
+            parameters=parameters,
             log_likelihood=log_likelihood,
             aic=aic,
         )

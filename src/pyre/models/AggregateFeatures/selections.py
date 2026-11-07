@@ -1,5 +1,6 @@
 from typing import Dict, List, Optional, Any
 import math
+from ... import _core
 from ...models.Experience.experience_preparer import ExperienceModelData
 from ...models.Exposure.exposure_rating_cost import ExposureModel
 
@@ -34,15 +35,9 @@ class CredibilityWeight:
         Returns:
             Sample variance of the data
         """
-        if not data or len(data) < 2:
+        if not data:
             return 0.0
-
-        mean = sum(data) / len(data)
-        variance = sum((x - mean) ** 2 for x in data) / (
-            len(data) - 1
-        )  # Using n-1 for sample variance
-
-        return variance
+        return _core.sample_variance(data)
 
     def calculate_data_variance(self, data: List[float], method: str = "sample") -> float:
         """
@@ -89,27 +84,7 @@ class CredibilityWeight:
         """
         if not data_by_group:
             return 0.0
-
-        total_variance = 0.0
-        total_weight = 0.0
-
-        for group, values in data_by_group.items():
-            if len(values) < 2:
-                continue
-
-            # Calculate within-group variance
-            group_mean = sum(values) / len(values)
-            group_variance = sum((x - group_mean) ** 2 for x in values) / len(values)
-
-            # Weight by group size
-            weight = len(values)
-            total_variance += group_variance * weight
-            total_weight += weight
-
-        if total_weight <= 0:
-            return 0.0
-
-        return total_variance / total_weight
+        return _core.process_variance(data_by_group)
 
     def estimate_variance_of_hypothetical_means(
         self, data_by_group: Dict[Any, List[float]]
@@ -126,55 +101,7 @@ class CredibilityWeight:
         """
         if not data_by_group:
             return 0.0
-
-        # Calculate overall mean
-        all_values = []
-        for values in data_by_group.values():
-            all_values.extend(values)
-
-        if not all_values:
-            return 0.0
-
-        overall_mean = sum(all_values) / len(all_values)
-
-        # Calculate group means
-        group_means = {}
-        group_sizes = {}
-
-        for group, values in data_by_group.items():
-            if not values:
-                continue
-
-            group_means[group] = sum(values) / len(values)
-            group_sizes[group] = len(values)
-
-        # Calculate variance of group means
-        weighted_sum_squared_diff = 0.0
-        total_weight = 0.0
-
-        for group, mean in group_means.items():
-            weight = group_sizes[group]
-            weighted_sum_squared_diff += weight * ((mean - overall_mean) ** 2)
-            total_weight += weight
-
-        if total_weight <= 0:
-            return 0.0
-
-        # Calculate raw between variance
-        raw_between_variance = weighted_sum_squared_diff / total_weight
-
-        # Adjust for within-group variance
-        process_variance = self.estimate_process_variance(data_by_group)
-
-        # Calculate average group size
-        avg_group_size = sum(group_sizes.values()) / len(group_sizes) if group_sizes else 0
-
-        # Adjust between variance by removing the expected contribution from process variance
-        adjusted_between_variance = max(
-            0, raw_between_variance - (process_variance / avg_group_size)
-        )
-
-        return adjusted_between_variance
+        return _core.vhm(data_by_group)
 
     def limited_fluctuation_credibility(
         self, claim_count: int, full_credibility_standard: int = 1082

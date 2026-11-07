@@ -283,5 +283,57 @@ class TestCalculateIlfAdjustedRate(unittest.TestCase):
             model.calculate_ilf_adjusted_rate(base_limit=100_000.0, target_limit=500_000.0)
 
 
+class TestKernelSharesMatchCalculateCurvePath(unittest.TestCase):
+    """Pins `resolve_curve` + `_core.exposure_layer_shares` to the Python
+    `calculate_curve` path (the pre-rewrite share formula) for every curve type."""
+
+    @staticmethod
+    def _reference_share(model, policy_attachment, policy_limit, layer):
+        total = policy_attachment + policy_limit
+        bottom = min(policy_attachment + layer.occurrence_attachment, total)
+        if layer.occurrence_limit + layer.occurrence_attachment < policy_limit:
+            top = policy_attachment + layer.occurrence_limit + layer.occurrence_attachment
+        else:
+            top = total
+
+        def curve(position):
+            return model.calculate_exposure_curve(
+                model._selected_curve, model._curve_parameters, position
+            )
+
+        return (curve(top / total) - curve(bottom / total)) / (
+            curve(total / total) - curve(policy_attachment / total)
+        )
+
+    def test_kernel_shares_equal_calculate_curve_shares_for_all_curve_types(self):
+        cases = [
+            (ExposureCurveType.MBBEFD, {"curve": swissRe_c_values.COMMERCIAL_LINES_MEDIUM}),
+            (ExposureCurveType.MBBEFD, {"curve": 3.0}),
+            (
+                ExposureCurveType.MIXED_EXPONENTIAL,
+                {"parameters_mus": [2.0, 5.0, 9.0], "parameter_weights": [0.5, 0.3, 0.2]},
+            ),
+            (ExposureCurveType.RIEBESELL, {"z_value": 0.2, "base_limit": 1_000_000.0}),
+        ]
+        layers = [
+            _build_layer(1, 100_000.0, 400_000.0),
+            _build_layer(2, 500_000.0, 600_000.0),
+            _build_layer(3, 0.0, 250_000.0),
+        ]
+        exposure = _build_exposure("EXP-K", attachment_point=0.0, limit=1_000_000.0)
+        for curve_type, params in cases:
+            with self.subTest(curve_type=curve_type, params=params):
+                model = ExposureModel(
+                    exposures=Exposures([exposure]),
+                    ri_contract=_build_contract(layers),
+                    selected_curve=curve_type,
+                    curve_parameters=params,
+                )
+                shares = model.calculate_all_shares()["EXP-K"]
+                for layer in layers:
+                    expected = self._reference_share(model, 0.0, 1_000_000.0, layer)
+                    self.assertAlmostEqual(shares[layer.layer_id], expected, delta=1e-9)
+
+
 if __name__ == "__main__":
     unittest.main()

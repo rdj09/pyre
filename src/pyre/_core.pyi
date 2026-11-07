@@ -469,3 +469,27 @@ def exposure_layer_shares(
     ``curve`` is ``("MBBEFD", c)``, ``("MIXED_EXPONENTIAL", mus, weights)`` or
     ``("RIEBESELL", z_value, base_limit)``. Returns shares in layer order.
     """
+
+def fit_lognormal(data: Sequence[float]) -> tuple[dict[str, float], float, float]:
+    """Method-of-moments lognormal fit: ``({"mu", "sigma"}, log_likelihood, aic)``."""
+
+def fit_pareto(data: Sequence[float]) -> tuple[dict[str, float], float, float]:
+    """Single-parameter Pareto MLE: ``({"alpha", "x_m"}, log_likelihood, aic)``."""
+
+def fit_poisson(data: Sequence[float]) -> tuple[dict[str, float], float, float]:
+    """Poisson MLE: ``({"lambda"}, log_likelihood, aic)``."""
+
+def fit_negative_binomial(data: Sequence[float]) -> tuple[dict[str, float], float, float]:
+    """Method-of-moments negative binomial fit: ``({"r", "p"}, log_likelihood, aic)``.
+
+    Raises ``ValueError`` unless the sample is overdispersed.
+    """
+
+def sample_variance(data: Sequence[float]) -> float:
+    """Sample variance (n - 1 divisor); fewer than two points is ``0.0``."""
+
+def process_variance(groups: Any) -> float:
+    """Weighted within-group population variance of a ``{group: [values]}`` mapping."""
+
+def vhm(groups: Any) -> float:
+    """Variance of hypothetical means of a ``{group: [values]}`` mapping, floored at 0."""

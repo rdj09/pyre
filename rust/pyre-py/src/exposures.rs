@@ -4,9 +4,7 @@ use pyo3::basic::CompareOp;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple, PyType};
-use pyre_core::exposures::{
-    check_period, check_values, earned_pct, written_value, ExposureData, ExposureMeta,
-};
+use pyre_core::exposures::{check_period, check_values, earned_pct, written_value, ExposureMeta};
 use pyre_core::treaty::ExposureBasis;
 
 use crate::container::{self, clone_items};
@@ -393,23 +391,6 @@ impl Exposure {
     fn year(&self, py: Python<'_>) -> i32 {
         self.meta.borrow(py).inner.exposure_period_start.year()
     }
-
-    fn snapshot(&self, py: Python<'_>) -> ExposureData {
-        let m = self.meta.borrow(py);
-        let v = self.values.borrow(py);
-        ExposureData {
-            exposure_id: m.inner.exposure_id.clone(),
-            currency: m.inner.currency.clone(),
-            modelling_year: m.inner.exposure_period_start.year(),
-            period_start: m.inner.exposure_period_start,
-            period_end: m.inner.exposure_period_end,
-            aggregate: m.inner.aggregate,
-            exposure_type: m.inner.exposure_type,
-            exposure_value: v.exposure_value,
-            attachment_point: v.attachment_point,
-            limit: v.limit,
-        }
-    }
 }
 
 #[pymethods]
@@ -604,17 +585,6 @@ impl Exposures {
     fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         reduce(slf.as_any())
     }
-}
-
-/// Snapshot every exposure into plain Rust data so kernels can run without the GIL.
-// Not yet called: first consumers are trending / exposure share (Task 12).
-#[allow(dead_code)]
-pub fn snapshot_exposures(
-    py: Python<'_>,
-    exposures: &Bound<'_, Exposures>,
-) -> PyResult<Vec<ExposureData>> {
-    let items = clone_items(py, &exposures.borrow().items);
-    Ok(items.iter().map(|e| e.borrow(py).snapshot(py)).collect())
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

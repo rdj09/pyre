@@ -2,14 +2,16 @@
 use pyo3::exceptions::PyNotImplementedError;
 use pyo3::exceptions::{PyOverflowError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyInt};
 use pyre_core::simulation::{self, Frequency, Severity, SimError};
 use pyre_core::treaty::LayerSpec;
 
 use crate::convert::core_err;
 use crate::treaty::RILayer;
+use pyre_core::credibility;
 use pyre_core::curve_fitting::{self, CurveError};
 use pyre_core::exposure_curves::{self, CurveError as ExpoCurveError, CurveSpec};
+use pyre_core::fits::{self, Fit, FitError};
 
 /// Map a kernel error to the Python exception (type and message) the old code raised.
 pub(crate) fn curve_err(e: CurveError) -> PyErr {
@@ -266,6 +268,94 @@ fn exposure_layer_shares(
         .map_err(expo_err)
 }
 
+// ---- Distribution fits and credibility variance helpers --------------------------------------
+
+fn fit_err(py: Python<'_>, e: FitError) -> PyErr {
+    match e {
+        FitError::Statistics(m) => match py
+            .import("statistics")
+            .and_then(|module| module.getattr("StatisticsError"))
+        {
+            Ok(cls) => match cls.call1((m,)) {
+                Ok(exc) => PyErr::from_value(exc),
+                Err(err) => err,
+            },
+            Err(err) => err,
+        },
+        FitError::Value(m) => PyValueError::new_err(m),
+        FitError::Math(c) => curve_err(c),
+    }
+}
+
+/// `(parameters, log_likelihood, aic)` as the Python `FitResult` builder expects.
+fn fit_tuple<'py>(
+    py: Python<'py>,
+    result: Result<Fit, FitError>,
+) -> PyResult<(Bound<'py, PyDict>, f64, f64)> {
+    let fit = result.map_err(|e| fit_err(py, e))?;
+    let params = PyDict::new(py);
+    for (name, value) in &fit.parameters {
+        params.set_item(name, value)?;
+    }
+    Ok((params, fit.log_likelihood, fit.aic))
+}
+
+#[pyfunction]
+fn fit_lognormal<'py>(py: Python<'py>, data: Vec<f64>) -> PyResult<(Bound<'py, PyDict>, f64, f64)> {
+    let result = py.allow_threads(|| fits::fit_lognormal(&data));
+    fit_tuple(py, result)
+}
+
+#[pyfunction]
+fn fit_pareto<'py>(py: Python<'py>, data: Vec<f64>) -> PyResult<(Bound<'py, PyDict>, f64, f64)> {
+    let result = py.allow_threads(|| fits::fit_pareto(&data));
+    fit_tuple(py, result)
+}
+
+#[pyfunction]
+fn fit_poisson<'py>(py: Python<'py>, data: Vec<f64>) -> PyResult<(Bound<'py, PyDict>, f64, f64)> {
+    let result = py.allow_threads(|| fits::fit_poisson(&data));
+    fit_tuple(py, result)
+}
+
+#[pyfunction]
+fn fit_negative_binomial<'py>(
+    py: Python<'py>,
+    data: Vec<Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyDict>, f64, f64)> {
+    let all_int = data.iter().all(|x| x.is_instance_of::<PyInt>());
+    let values = data
+        .iter()
+        .map(|x| x.extract::<f64>())
+        .collect::<PyResult<Vec<f64>>>()?;
+    let result = py.allow_threads(|| fits::fit_negative_binomial(&values, all_int));
+    fit_tuple(py, result)
+}
+
+/// The values of a `{group: [observations]}` mapping, in insertion order.
+fn group_values(groups: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
+    groups
+        .call_method0("values")?
+        .try_iter()?
+        .map(|values| values?.extract::<Vec<f64>>())
+        .collect()
+}
+
+#[pyfunction]
+fn sample_variance(data: Vec<f64>) -> PyResult<f64> {
+    credibility::sample_variance(&data).map_err(curve_err)
+}
+
+#[pyfunction]
+fn process_variance(groups: &Bound<'_, PyAny>) -> PyResult<f64> {
+    credibility::process_variance(&group_values(groups)?).map_err(curve_err)
+}
+
+#[pyfunction]
+fn vhm(groups: &Bound<'_, PyAny>) -> PyResult<f64> {
+    credibility::variance_of_hypothetical_means(&group_values(groups)?).map_err(curve_err)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(linear_regression, m)?)?;
     m.add_function(wrap_pyfunction!(exponential_fit, m)?)?;
@@ -284,5 +374,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pareto_ilf, m)?)?;
     m.add_function(wrap_pyfunction!(power_ilf, m)?)?;
     m.add_function(wrap_pyfunction!(exposure_layer_shares, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_lognormal, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_pareto, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_poisson, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_negative_binomial, m)?)?;
+    m.add_function(wrap_pyfunction!(sample_variance, m)?)?;
+    m.add_function(wrap_pyfunction!(process_variance, m)?)?;
+    m.add_function(wrap_pyfunction!(vhm, m)?)?;
     Ok(())
 }

@@ -53,7 +53,7 @@ type CurveResult<T> = Result<T, CurveError>;
 // ---- Python-parity math helpers -----------------------------------------------------------
 
 /// `math.log`: non-positive arguments raise `ValueError` (NaN passes through).
-fn ln(x: f64) -> CurveResult<f64> {
+pub(crate) fn ln(x: f64) -> CurveResult<f64> {
     if x <= 0.0 {
         Err(CurveError::MathDomain)
     } else {
@@ -62,7 +62,7 @@ fn ln(x: f64) -> CurveResult<f64> {
 }
 
 /// `math.sqrt`: negative arguments raise `ValueError` (NaN passes through).
-fn sqrt(x: f64) -> CurveResult<f64> {
+pub(crate) fn sqrt(x: f64) -> CurveResult<f64> {
     if x < 0.0 {
         Err(CurveError::MathDomain)
     } else {
@@ -81,7 +81,7 @@ pub(crate) fn exp(x: f64) -> CurveResult<f64> {
 }
 
 /// Python `x ** 2` on floats: overflow from a finite operand raises `OverflowError`.
-fn sq(x: f64) -> CurveResult<f64> {
+pub(crate) fn sq(x: f64) -> CurveResult<f64> {
     let r = x * x;
     if r.is_infinite() && x.is_finite() {
         Err(CurveError::PowRange)

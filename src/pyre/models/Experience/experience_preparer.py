@@ -170,10 +170,13 @@ class ExperienceModelData:
         for layer in self.ri_contract.layers:
             layer_ceded_claims = []
             for claim in self.trended_claims.claims:
+                capped = claim.capped_claim_development_history
                 new_dev_hist = ClaimDevelopmentHistory(
-                    development_months=claim.capped_claim_development_history.development_months,
-                    cumulative_dev_paid=[layer.loss_to_layer_fn(paid) for paid in claim.capped_claim_development_history.cumulative_dev_paid],
-                    cumulative_dev_incurred=[layer.loss_to_layer_fn(incurred) for incurred in claim.capped_claim_development_history.cumulative_dev_incurred]
+                    development_months=capped.development_months,
+                    cumulative_dev_paid=layer.loss_to_layer_many(capped.cumulative_dev_paid),
+                    cumulative_dev_incurred=layer.loss_to_layer_many(
+                        capped.cumulative_dev_incurred
+                    ),
                 )
                 new_claim = Claim(
                     claims_meta_data=claim.claims_meta_data,
