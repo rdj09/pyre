@@ -9,6 +9,7 @@ use pyre_core::treaty::ClaimYearType;
 
 use crate::container::{self, clone_items};
 use crate::convert::{enum_from_obj, name_to_enum, pyre_exc, IdStr};
+use crate::subclass::reject_extras_on_base;
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const HISTORY_FIELDS: [&str; 3] = [
@@ -51,20 +52,34 @@ pub struct ClaimDevelopmentHistory {
 
 #[pymethods]
 impl ClaimDevelopmentHistory {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (development_months = None, cumulative_dev_paid = None, cumulative_dev_incurred = None))]
+    #[classmethod]
+    #[pyo3(signature = (development_months = None, cumulative_dev_paid = None, cumulative_dev_incurred = None, *args, **kwargs))]
     fn new(
+        cls: &Bound<'_, PyType>,
         development_months: Option<Vec<i64>>,
         cumulative_dev_paid: Option<Vec<f64>>,
         cumulative_dev_incurred: Option<Vec<f64>>,
-    ) -> Self {
-        ClaimDevelopmentHistory {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 0, 3, args, kwargs)?;
+        Ok(ClaimDevelopmentHistory {
             inner: DevHistory {
                 months: development_months.unwrap_or_default(),
                 paid: cumulative_dev_paid.unwrap_or_default(),
                 incurred: cumulative_dev_incurred.unwrap_or_default(),
             },
-        }
+        })
     }
 
     #[getter]
@@ -193,15 +208,25 @@ fn epoch_default() -> NaiveDate {
 
 #[pymethods]
 impl ClaimsMetaData {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
+    #[classmethod]
     #[pyo3(signature = (
         claim_id, currency, contract_limit = 0.0, contract_deductible = 0.0,
         claim_in_xs_of_deductible = false, claim_year_basis = None, loss_date = None,
         policy_inception_date = None, report_date = None, line_of_business = None,
-        status = Some("Open".to_string())
-    ))]
+        status = Some("Open".to_string()), *args, **kwargs))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        cls: &Bound<'_, PyType>,
         claim_id: IdStr,
         currency: String,
         contract_limit: f64,
@@ -213,7 +238,10 @@ impl ClaimsMetaData {
         report_date: Option<NaiveDate>,
         line_of_business: Option<String>,
         status: Option<String>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 2, 11, args, kwargs)?;
         let basis = match claim_year_basis {
             Some(b) => year_type_of(b)?,
             None => ClaimYearType::AccidentYear,
@@ -450,18 +478,32 @@ impl Claim {
 
 #[pymethods]
 impl Claim {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (claims_meta_data, claims_development_history))]
+    #[classmethod]
+    #[pyo3(signature = (claims_meta_data, claims_development_history, *args, **kwargs))]
     fn new(
+        cls: &Bound<'_, PyType>,
         claims_meta_data: Py<ClaimsMetaData>,
         claims_development_history: Py<ClaimDevelopmentHistory>,
-    ) -> Self {
-        Claim {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 2, 2, args, kwargs)?;
+        Ok(Claim {
             meta: claims_meta_data,
             history: claims_development_history,
             uncapped: None,
             capped: None,
-        }
+        })
     }
 
     #[getter]
@@ -548,10 +590,26 @@ pub struct Claims {
 
 #[pymethods]
 impl Claims {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (claims))]
-    fn new(claims: Vec<Py<Claim>>) -> Self {
-        Claims { items: claims }
+    #[classmethod]
+    #[pyo3(signature = (claims, *args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, PyType>,
+        claims: Vec<Py<Claim>>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 1, 1, args, kwargs)?;
+        Ok(Claims { items: claims })
     }
 
     #[getter]

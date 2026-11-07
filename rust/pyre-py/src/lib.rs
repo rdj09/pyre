@@ -7,6 +7,7 @@ pub mod convert;
 mod dataclass;
 mod exposures;
 mod kernels;
+mod subclass;
 mod treaty;
 mod trending;
 mod triangle;

@@ -7,6 +7,7 @@ use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::treaty::{self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec};
 
 use crate::convert::{core_err, enum_from_obj, name_to_enum, pyre_exc, IdStr};
+use crate::subclass::reject_extras_on_base;
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const LAYER_FIELDS: [&str; 18] = [
@@ -199,16 +200,26 @@ fn contract_type_of(obj: &Bound<'_, PyAny>) -> PyResult<ContractType> {
 
 #[pymethods]
 impl RILayer {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
+    #[classmethod]
     #[pyo3(signature = (
         layer_id, layer_name, layer_type, occurrence_attachment, occurrence_limit,
         aggregate_attachment, aggregate_limit, subject_lines_of_business,
         subject_lob_exposure_amounts, full_subject_premium, written_line, signed_line,
         number_of_reinstatements, reinstatement_cost, cession = 1.0,
-        inures_to_benefit_of = None, interlocking_classes = None, sum_insured = None
-    ))]
+        inures_to_benefit_of = None, interlocking_classes = None, sum_insured = None, *args, **kwargs))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        cls: &Bound<'_, PyType>,
         layer_id: i64,
         layer_name: String,
         layer_type: &Bound<'_, PyAny>,
@@ -227,7 +238,10 @@ impl RILayer {
         inures_to_benefit_of: Option<Vec<i64>>,
         interlocking_classes: Option<Vec<String>>,
         sum_insured: Option<f64>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 14, 18, args, kwargs)?;
         Ok(RILayer {
             layer_id,
             layer_name,
@@ -386,9 +400,21 @@ fn indexation_of(obj: &Bound<'_, PyAny>) -> PyResult<IndexationClauseType> {
 
 #[pymethods]
 impl RIContractMetadata {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
+    #[classmethod]
+    #[pyo3(signature = (contract_id, contract_description, cedent_name, trigger_basis, indexation_clause, indexation_margin, inception_date, expiration_date, fx_rates, *args, **kwargs))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        cls: &Bound<'_, PyType>,
         contract_id: IdStr,
         contract_description: String,
         cedent_name: String,
@@ -398,7 +424,10 @@ impl RIContractMetadata {
         inception_date: NaiveDate,
         expiration_date: NaiveDate,
         fx_rates: StrKeyed,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 9, 9, args, kwargs)?;
         Ok(RIContractMetadata {
             contract_id: contract_id.0,
             contract_description,
@@ -537,11 +566,26 @@ pub struct RIContract {
 
 #[pymethods]
 impl RIContract {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
+    #[classmethod]
+    #[pyo3(signature = (contract_meta_data, layers, *args, **kwargs))]
     fn new(
+        cls: &Bound<'_, PyType>,
         contract_meta_data: Py<RIContractMetadata>,
         layers: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 2, 2, args, kwargs)?;
         Ok(RIContract {
             meta: contract_meta_data,
             layers: collect_layers(layers)?,

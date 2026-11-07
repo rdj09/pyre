@@ -9,6 +9,7 @@ use pyre_core::treaty::ExposureBasis;
 
 use crate::container::{self, clone_items};
 use crate::convert::{enum_from_obj, name_to_enum, IdStr};
+use crate::subclass::reject_extras_on_base;
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const META_FIELDS: [&str; 12] = [
@@ -62,15 +63,25 @@ pub struct ExposureMetaData {
 
 #[pymethods]
 impl ExposureMetaData {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
+    #[classmethod]
     #[pyo3(signature = (
         exposure_id, exposure_name, exposure_period_start, exposure_period_end, currency,
         aggregate = false, line_of_business = None, stacking_id = None,
         exposure_type = ExposureTypeArg::Default, location = None, peril = None,
-        occupancy = None
-    ))]
+        occupancy = None, *args, **kwargs))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        cls: &Bound<'_, PyType>,
         py: Python<'_>,
         exposure_id: IdStr,
         exposure_name: String,
@@ -84,7 +95,10 @@ impl ExposureMetaData {
         location: Option<String>,
         peril: Option<String>,
         occupancy: Option<String>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 5, 12, args, kwargs)?;
         // Python's dataclass assigns start, then end, through a validating __setattr__,
         // so a reversed period raises the "start after end" message at construction.
         check_period(exposure_period_start, exposure_period_end).map_err(val_err)?;
@@ -287,9 +301,27 @@ pub struct ExposureValues {
 
 #[pymethods]
 impl ExposureValues {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (exposure_value, attachment_point, limit))]
-    fn new(exposure_value: f64, attachment_point: f64, limit: f64) -> PyResult<Self> {
+    #[classmethod]
+    #[pyo3(signature = (exposure_value, attachment_point, limit, *args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, PyType>,
+        exposure_value: f64,
+        attachment_point: f64,
+        limit: f64,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 3, 3, args, kwargs)?;
         check_values(attachment_point, limit).map_err(val_err)?;
         Ok(ExposureValues {
             exposure_value,
@@ -395,13 +427,30 @@ impl Exposure {
 
 #[pymethods]
 impl Exposure {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (exposure_meta, exposure_values))]
-    fn new(exposure_meta: Py<ExposureMetaData>, exposure_values: Py<ExposureValues>) -> Self {
-        Exposure {
+    #[classmethod]
+    #[pyo3(signature = (exposure_meta, exposure_values, *args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, PyType>,
+        exposure_meta: Py<ExposureMetaData>,
+        exposure_values: Py<ExposureValues>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 2, 2, args, kwargs)?;
+        Ok(Exposure {
             meta: exposure_meta,
             values: exposure_values,
-        }
+        })
     }
 
     #[getter]
@@ -492,10 +541,26 @@ pub struct Exposures {
 
 #[pymethods]
 impl Exposures {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (exposures))]
-    fn new(exposures: Vec<Py<Exposure>>) -> Self {
-        Exposures { items: exposures }
+    #[classmethod]
+    #[pyo3(signature = (exposures, *args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, PyType>,
+        exposures: Vec<Py<Exposure>>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 1, 1, args, kwargs)?;
+        Ok(Exposures { items: exposures })
     }
 
     #[getter]

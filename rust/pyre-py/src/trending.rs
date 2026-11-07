@@ -6,6 +6,7 @@ use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::trending::{self as core, TrendError};
 
 use crate::claims::{Claim, ClaimDevelopmentHistory, Claims};
+use crate::subclass::reject_extras_on_base;
 use crate::dataclass::reduce;
 use crate::exposures::{Exposure, ExposureValues, Exposures};
 
@@ -65,20 +66,34 @@ pub struct Trending {
 #[pymethods]
 impl Trending {
     /// `trend_factors` is accepted for backward compatibility and ignored.
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (exposure_trend_factors, claim_trend_factors=None, trend_factors=None, base_year=None))]
+    #[classmethod]
+    #[pyo3(signature = (exposure_trend_factors, claim_trend_factors=None, trend_factors=None, base_year=None, *args, **kwargs))]
     fn new(
+        cls: &Bound<'_, PyType>,
         exposure_trend_factors: TrendMap,
         claim_trend_factors: Option<TrendMap>,
         trend_factors: Option<&Bound<'_, PyAny>>,
         base_year: Option<i64>,
-    ) -> Self {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 1, 4, args, kwargs)?;
         let _ = trend_factors;
-        Trending {
+        Ok(Trending {
             exposure_trend_factors: exposure_trend_factors.0,
             claim_trend_factors: claim_trend_factors.map(|m| m.0),
             base_year,
-        }
+        })
     }
 
     #[getter]

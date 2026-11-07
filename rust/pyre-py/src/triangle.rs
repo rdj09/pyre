@@ -2,11 +2,12 @@
 use indexmap::IndexMap;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyType};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyTuple, PyType};
 use pyre_core::triangle::{self as core, Cells, CurveType, IbnerPatternExtractor as CoreIbner, TriangleError, ValueType};
 
 use crate::claims::{snapshot_claims, Claims};
 use crate::convert::enum_from_obj;
+use crate::subclass::reject_extras_on_base;
 use crate::dataclass::reduce;
 use crate::kernels::curve_err;
 
@@ -114,13 +115,27 @@ pub struct Triangle {
 
 #[pymethods]
 impl Triangle {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (triangle=None, origin_years=None, dev_periods=None))]
+    #[classmethod]
+    #[pyo3(signature = (triangle=None, origin_years=None, dev_periods=None, *args, **kwargs))]
     fn new(
+        cls: &Bound<'_, PyType>,
         triangle: Option<&Bound<'_, PyDict>>,
         origin_years: Option<Vec<i64>>,
         dev_periods: Option<Vec<i64>>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 0, 3, args, kwargs)?;
         let cells = match triangle {
             Some(d) => parse_cells(d, false)?,
             None => Cells::new(),
@@ -386,9 +401,25 @@ pub struct IBNERPatternExtractor {
 
 #[pymethods]
 impl IBNERPatternExtractor {
+    /// No-op so Python subclasses can call `super().__init__(...)` (see `subclass.rs`).
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __init__(
+        _slf: &Bound<'_, Self>,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) {
+    }
+
     #[new]
-    #[pyo3(signature = (triangle))]
-    fn new(triangle: &Bound<'_, Triangle>) -> PyResult<Self> {
+    #[classmethod]
+    #[pyo3(signature = (triangle, *args, **kwargs))]
+    fn new(
+        cls: &Bound<'_, PyType>,
+        triangle: &Bound<'_, Triangle>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        reject_extras_on_base::<Self>(cls, 1, 1, args, kwargs)?;
         let tri = triangle.borrow();
         Ok(IBNERPatternExtractor {
             inner: CoreIbner::new(&tri.inner).map_err(curve_err)?,

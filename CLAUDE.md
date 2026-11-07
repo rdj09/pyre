@@ -161,6 +161,7 @@ raised under the other import path. Write new code/tests against `pyre.*`.
 
 ## Important Notes
 
+- Subclassing the Rust classes: `super().__init__(...)` works (no-op `__init__`); subclass-only extra ctor args go after all base positional args or by keyword � see `src/pyre/_core.pyi` docstring.
 - `models/Experience/frequency_severity.py`: class is `SeverityFit` (was `severity_fit`).
 - Relative imports within `pyre` package — always use `from ..enums import X` style, not absolute `from pyre.enums import X`, inside `src/pyre/`.
 - Full docs: https://rdj09.github.io/pyre/ — `hatch run docs:serve` locally. The MkDocs site is Freyja-branded too (custom palette via `docs/stylesheets/freyja-docs.css`, logo/favicon/fonts in `docs/assets/`, kept in sync with `app/assets/` by `scripts/build_brand_assets.py`).

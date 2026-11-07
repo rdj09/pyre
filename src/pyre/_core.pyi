@@ -1,3 +1,19 @@
+"""Type stubs for ``pyre._core``, the Rust (PyO3) extension behind pyRE's public classes.
+
+Subclassing: every class supports the standard Python idiom::
+
+    class TaggedClaim(Claim):
+        def __init__(self, meta, hist, *, tag):
+            super().__init__(meta, hist)
+            self.tag = tag
+
+Construction happens in ``__new__``; ``__init__`` is a no-op accepting any arguments, so
+``super().__init__(...)`` is optional. ``__new__`` ignores extra arguments only for Python
+subclasses (the base classes still raise ``TypeError``). Extras must come after ALL of
+the base's positional parameters, or be passed by keyword -- otherwise they fill the
+base's optional positional slots (e.g. ``Triangle(data, extra)`` sets ``origin_years``).
+"""
+
 __version__: str
 
 def xol_calculation(gross_amount: float, attachment: float, limit: float) -> float: ...
