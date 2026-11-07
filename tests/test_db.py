@@ -353,5 +353,147 @@ class TestDiffVersions(unittest.TestCase):
         self.assertEqual(diff.layers_removed, [2])
 
 
+class TestJsonSnapshots(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmpdir.name) / "test.db"
+        init_db(self.path)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _insert_blob(self, blob: bytes) -> None:
+        from app.db import _connect
+
+        with _connect(self.path) as conn:
+            conn.execute(
+                "INSERT INTO pricing_versions (id, label, is_final, created_at, updated_at, pyre_version, inputs_blob) "
+                "VALUES (1, 'x', 0, '2026-01-01', '2026-01-01', '0.0.1', ?)",
+                (blob,),
+            )
+            conn.commit()
+
+    def test_json_round_trip_edge_fields(self):
+        from datetime import date
+
+        from pyre import (
+            Claim, ClaimDevelopmentHistory, Claims, ClaimsMetaData,
+            Exposure, ExposureMetaData, Exposures, ExposureValues,
+            RIContractMetadata, RILayer,
+        )
+        from pyre.treaty import ClaimTriggerBasis, ContractType, IndexationClauseType
+        from app.db import ModelSnapshot, load_version, save_version
+
+        claims = Claims([Claim(
+            ClaimsMetaData(claim_id="C1", currency="USD", contract_limit=1_000_000.0,
+                           loss_date=date(2022, 3, 4), line_of_business=None),
+            ClaimDevelopmentHistory(development_months=[12, 24], cumulative_dev_paid=[1.0, 2.0],
+                                    cumulative_dev_incurred=[3.0, 4.0]),
+        )])
+        exposures = Exposures([Exposure(
+            ExposureMetaData(exposure_id="E1", exposure_name="E1", exposure_period_start=date(2022, 1, 1),
+                             exposure_period_end=date(2022, 12, 31), currency="USD"),
+            ExposureValues(exposure_value=500_000.0, attachment_point=0.0, limit=500_000.0),
+        )])
+        metadata = RIContractMetadata(
+            contract_id="C-0001", contract_description="Test", cedent_name="Acme",
+            trigger_basis=ClaimTriggerBasis.LOD, indexation_clause=IndexationClauseType.FULL_INDEXATION,
+            indexation_margin=0.0, inception_date=date(2022, 1, 1), expiration_date=date(2022, 12, 31),
+            fx_rates={"USD": 1.0},
+        )
+        layer = RILayer(
+            layer_id=1, layer_name="L1", layer_type=ContractType.EXCESS_OF_LOSS,
+            occurrence_attachment=100_000.0, occurrence_limit=200_000.0,
+            aggregate_attachment=0.0, aggregate_limit=0.0, subject_lines_of_business=["A"],
+            subject_lob_exposure_amounts=[1.0], full_subject_premium=0.0, written_line=1.0,
+            signed_line=1.0, number_of_reinstatements=2, reinstatement_cost={1: 1.0, 2: 0.5},
+            sum_insured=None,
+        )
+        snapshot = ModelSnapshot(claims, exposures, metadata, [layer])
+
+        vid = save_version(self.path, snapshot, label="v")
+        loaded, _, _ = load_version(self.path, vid)
+
+        self.assertEqual(loaded.layers[0], layer)
+        self.assertEqual(loaded.layers[0].reinstatement_cost, {1: 1.0, 2: 0.5})
+        self.assertIsNone(loaded.layers[0].sum_insured)
+        self.assertEqual(loaded.contract_metadata, metadata)
+        self.assertEqual(loaded.contract_metadata.inception_date, date(2022, 1, 1))
+        self.assertIs(loaded.contract_metadata.trigger_basis, ClaimTriggerBasis.LOD)
+        self.assertEqual(loaded.layers[0].layer_type, ContractType.EXCESS_OF_LOSS)
+        self.assertEqual(loaded.claims.to_dict(), claims.to_dict())
+        self.assertIsNone(loaded.claims.claims[0].claims_meta_data.line_of_business)
+        self.assertEqual(loaded.claims.claims[0].claims_meta_data.loss_date, date(2022, 3, 4))
+        self.assertEqual(loaded.exposures.to_dict(), exposures.to_dict())
+
+    def test_empty_snapshot_round_trip(self):
+        from app.db import ModelSnapshot, _snapshot_from_json, _snapshot_to_json
+
+        out = _snapshot_from_json(_snapshot_to_json(ModelSnapshot(None, None, None, [])))
+        self.assertIsNone(out.claims)
+        self.assertIsNone(out.exposures)
+        self.assertIsNone(out.contract_metadata)
+        self.assertEqual(out.layers, [])
+
+    def test_old_pickle_blob_incompatible(self):
+        import pickle
+
+        from app.db import IncompatibleSnapshotError, load_version
+
+        self._insert_blob(pickle.dumps({"a": 1}))
+        with self.assertRaises(IncompatibleSnapshotError):
+            load_version(self.path, 1)
+
+    def test_unknown_schema_incompatible(self):
+        import json
+
+        from app.db import IncompatibleSnapshotError, load_version
+
+        for payload in ({"schema": 2, "claims": None}, {"claims": None}, [1, 2], "str"):
+            with self.subTest(payload=payload):
+                from app.db import _connect
+
+                with _connect(self.path) as conn:
+                    conn.execute("DELETE FROM pricing_versions")
+                    conn.commit()
+                self._insert_blob(json.dumps(payload).encode())
+                with self.assertRaises(IncompatibleSnapshotError):
+                    load_version(self.path, 1)
+
+    def test_corrupt_payload_incompatible(self):
+        import json
+
+        from app.db import IncompatibleSnapshotError, load_version
+
+        blob = json.dumps({"schema": 1, "claims": {"claims": "nope"}, "exposures": None,
+                           "contract_metadata": None, "layers": []}).encode()
+        self._insert_blob(blob)
+        with self.assertRaises(IncompatibleSnapshotError):
+            load_version(self.path, 1)
+
+    def test_blob_is_json(self):
+        import json
+
+        from app.db import SNAPSHOT_SCHEMA, ModelSnapshot, _connect, save_version
+
+        save_version(self.path, ModelSnapshot(None, None, None, []), label="v")
+        with _connect(self.path) as conn:
+            blob = conn.execute("SELECT inputs_blob FROM pricing_versions").fetchone()[0]
+        self.assertEqual(SNAPSHOT_SCHEMA, 1)
+        self.assertEqual(
+            json.loads(blob.decode("utf-8")),
+            {"schema": 1, "claims": None, "exposures": None, "contract_metadata": None, "layers": []},
+        )
+        self.assertEqual(blob, b'{"claims":null,"contract_metadata":null,"exposures":null,"layers":[],"schema":1}')
+
+    def test_encoder_rejects_non_json_values_clearly(self):
+        from datetime import date
+
+        from app.db import _json_default
+
+        with self.assertRaises(TypeError):
+            _json_default(date(2022, 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

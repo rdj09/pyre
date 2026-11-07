@@ -1,5 +1,5 @@
 import contextlib
-import pickle
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,6 +74,57 @@ class ModelSnapshot:
     layers: list[RILayer]
 
 
+SNAPSHOT_SCHEMA = 1
+
+
+def _json_default(obj: Any) -> Any:
+    raise TypeError(
+        f"Snapshot contains a value that is not JSON-serialisable: {type(obj).__name__} {obj!r}"
+    )
+
+
+def _snapshot_to_json(snapshot: ModelSnapshot) -> bytes:
+    """Encode a snapshot as deterministic, version-neutral UTF-8 JSON."""
+    payload = {
+        "schema": SNAPSHOT_SCHEMA,
+        "claims": snapshot.claims.to_dict() if snapshot.claims is not None else None,
+        "exposures": snapshot.exposures.to_dict() if snapshot.exposures is not None else None,
+        "contract_metadata": (
+            snapshot.contract_metadata.to_dict() if snapshot.contract_metadata is not None else None
+        ),
+        "layers": [layer.to_dict() for layer in snapshot.layers],
+    }
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=_json_default
+    ).encode("utf-8")
+
+
+def _snapshot_from_json(blob: bytes) -> ModelSnapshot:
+    """Decode a snapshot blob. Raises ValueError if it is not a valid schema-1 snapshot."""
+    try:
+        payload = json.loads(bytes(blob).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(f"snapshot is not valid UTF-8 JSON: {exc}") from None
+    if not isinstance(payload, dict):
+        raise ValueError("snapshot top level is not an object")
+    if payload.get("schema") != SNAPSHOT_SCHEMA:
+        raise ValueError(f"unsupported snapshot schema {payload.get('schema')!r}")
+    try:
+        claims = payload["claims"]
+        exposures = payload["exposures"]
+        metadata = payload["contract_metadata"]
+        return ModelSnapshot(
+            claims=Claims.from_dict(claims) if claims is not None else None,
+            exposures=Exposures.from_dict(exposures) if exposures is not None else None,
+            contract_metadata=(
+                RIContractMetadata.from_dict(metadata) if metadata is not None else None
+            ),
+            layers=[RILayer.from_dict(d) for d in payload["layers"]],
+        )
+    except Exception as exc:
+        raise ValueError(f"corrupt snapshot payload: {exc}") from exc
+
+
 @dataclass
 class VersionSummary:
     id: int
@@ -91,7 +142,7 @@ class VersionSummary:
 
 
 class IncompatibleSnapshotError(Exception):
-    """Raised when a stored snapshot blob can't be unpickled under the current pyre version."""
+    """Raised when a stored snapshot blob can't be decoded under the current pyre version."""
 
     def __init__(self, stored_pyre_version: str, current_pyre_version: str):
         self.stored_pyre_version = stored_pyre_version
@@ -109,7 +160,7 @@ def save_version(
     parent_id: Optional[int] = None,
     is_final: bool = False,
 ) -> int:
-    blob = pickle.dumps(snapshot)
+    blob = _snapshot_to_json(snapshot)
     now = datetime.now(timezone.utc).isoformat()
     metadata = snapshot.contract_metadata
 
@@ -205,8 +256,8 @@ def load_version(path: Path, version_id: int) -> tuple[ModelSnapshot, list[dict]
         blob, stored_pyre_version = row
 
         try:
-            snapshot: ModelSnapshot = pickle.loads(blob)
-        except Exception:
+            snapshot = _snapshot_from_json(blob)
+        except ValueError:
             raise IncompatibleSnapshotError(
                 stored_pyre_version=stored_pyre_version,
                 current_pyre_version=__about__.__version__,
