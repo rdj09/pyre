@@ -3,7 +3,7 @@ use indexmap::IndexMap;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyType};
-use pyre_core::triangle::{self as core, Cells, CurveType, TriangleError, ValueType};
+use pyre_core::triangle::{self as core, Cells, CurveType, IbnerPatternExtractor as CoreIbner, TriangleError, ValueType};
 
 use crate::claims::{snapshot_claims, Claims};
 use crate::convert::enum_from_obj;
@@ -14,8 +14,7 @@ fn type_repr(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     obj.get_type().repr().map(|r| r.to_string())
 }
 
-fn tri_err(py: Python<'_>, e: TriangleError, curve: &Bound<'_, PyAny>) -> PyErr {
-    let _ = py;
+fn tri_err(e: TriangleError, curve: &Bound<'_, PyAny>) -> PyErr {
     match e {
         TriangleError::Curve(c) => curve_err(c),
         TriangleError::UnknownCurveType => PyValueError::new_err(format!(
@@ -110,7 +109,7 @@ fn curve_of(obj: &Bound<'_, PyAny>) -> PyResult<CurveType> {
 
 #[pyclass(module = "pyre.claims.triangles", subclass)]
 pub struct Triangle {
-    inner: core::Triangle,
+    pub(crate) inner: core::Triangle,
 }
 
 #[pymethods]
@@ -263,7 +262,7 @@ impl Triangle {
         let fit = self
             .inner
             .fit_curve(ct, c_values.as_deref())
-            .map_err(|e| tri_err(py, e, curve_type))?;
+            .map_err(|e| tri_err(e, curve_type))?;
         let params = PyDict::new(py);
         for (k, v) in &fit.params {
             params.set_item(k, v)?;
@@ -289,7 +288,7 @@ impl Triangle {
         let p = self
             .inner
             .selected_development_pattern(ct, tail_factor, c_values.as_deref())
-            .map_err(|e| tri_err(py, e, curve_type))?;
+            .map_err(|e| tri_err(e, curve_type))?;
         map_to_dict(py, &p)
     }
 
@@ -305,7 +304,7 @@ impl Triangle {
         let p = self
             .inner
             .selected_development_pattern_by_origin_year(ct, tail_factor, c_values.as_deref())
-            .map_err(|e| tri_err(py, e, curve_type))?;
+            .map_err(|e| tri_err(e, curve_type))?;
         map_to_dict(py, &p)
     }
 
@@ -339,7 +338,147 @@ impl Triangle {
     }
 }
 
+///
+/// Extracts an IBNER-sensitive development pattern from a claims `Triangle`.
+///
+/// The N-triangle / D-triangle terminology and the underlying idea of
+/// separating genuine IBNR emergence from IBNER (incurred-but-not-enough-
+/// reported) development on already-known claims follow:
+///
+///     Schnieper, R. (1991), "Separating True IBNR and IBNER Claims,"
+///     ASTIN Bulletin, 21(1), pp. 111-127.
+///     https://www.casact.org/sites/default/files/database/astin_vol21no1_111.pdf
+///
+/// **This class approximates, rather than reimplements, Schnieper's
+/// estimator.** In his paper, N_ij is the amount of genuinely new (IBNR)
+/// claims first recorded in development year j, and D_ij is the net
+/// decrease in already-known claims amount between development year j-1
+/// and j (the IBNER component) -- both derived from claim-level detail
+/// (which individual claims were already known versus newly reported
+/// each period). That decomposition is not recoverable from an
+/// already-aggregated cumulative triangle alone, which is the only input
+/// this class ever receives.
+///
+/// This was checked directly against Schnieper's own worked example
+/// (Section 2.1, p.113-114: 3 accident years, E_1=20, E_2=25, E_3=32
+/// claims; X-triangle rows [3, 5, 6.5], [2.5, 5], [5.5]; his N-triangle
+/// rows [3, 3, 1], [2.5, 3.5], [5.5]; his D-triangle rows [-, 1, -0.5],
+/// [-, 1], [-]). Feeding his X-triangle into this class reproduces his
+/// X-triangle as `_N_triangle` (because this class's `_N_triangle` is
+/// just the raw cumulative input), not his N-triangle, and produces
+/// age-to-age *ratios* as `_D_triangle`, not his absolute IBNER
+/// decreases -- so no golden-value test against that example is included
+/// here; it would not (and should not be made to) pass against this
+/// simplified implementation.
+///
+/// In other words: `_N_triangle` here is the cumulative triangle itself,
+/// and `_D_triangle` is the ordinary age-to-age development factor
+/// between consecutive cumulative values. `get_IBNER_pattern` applies the
+/// average of those ratios across every development period beyond each
+/// origin year's latest observation -- a simplified, chain-ladder-style
+/// proxy for Schnieper's claim-level IBNER adjustment, useful as a quick
+/// IBNER-aware development pattern but not a statistically equivalent
+/// estimator to the one in the cited paper.
+#[pyclass(module = "pyre.claims.triangles", subclass)]
+pub struct IBNERPatternExtractor {
+    inner: CoreIbner,
+}
+
+#[pymethods]
+impl IBNERPatternExtractor {
+    #[new]
+    #[pyo3(signature = (triangle))]
+    fn new(triangle: &Bound<'_, Triangle>) -> PyResult<Self> {
+        let tri = triangle.borrow();
+        Ok(IBNERPatternExtractor {
+            inner: CoreIbner::new(&tri.inner).map_err(curve_err)?,
+        })
+    }
+
+    #[getter]
+    fn triangle<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        cells_to_dict(py, &self.inner.cells)
+    }
+
+    #[getter]
+    fn origin_years(&self) -> Vec<i64> {
+        self.inner.origin_years.clone()
+    }
+
+    #[getter]
+    fn dev_periods(&self) -> Vec<i64> {
+        self.inner.dev_periods.clone()
+    }
+
+    #[getter(_N_triangle)]
+    fn n_triangle_cells<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        cells_to_dict(py, &self.inner.n_triangle)
+    }
+
+    #[getter(_D_triangle)]
+    fn d_triangle_cells<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        cells_to_dict(py, &self.inner.d_triangle)
+    }
+
+    #[allow(non_snake_case)]
+    /// Compute the N (cumulative) and D (age-to-age development factor) triangles.
+    fn _compute_N_and_D(&mut self) -> PyResult<()> {
+        self.inner.compute_n_and_d().map_err(curve_err)
+    }
+
+    /// Returns the N triangle (cumulative values) as a Triangle instance.
+    #[pyo3(name = "get_N_triangle")]
+    fn get_n_triangle(&self) -> Triangle {
+        Triangle {
+            inner: self.inner.n_triangle(),
+        }
+    }
+
+    /// Returns the D triangle (age-to-age development factors, first period normalized to 1.0).
+    #[pyo3(name = "get_D_triangle")]
+    fn get_d_triangle(&self) -> Triangle {
+        Triangle {
+            inner: self.inner.d_triangle_normalized(),
+        }
+    }
+
+    /// Returns, per origin year, the product of the average age-to-age development
+    /// factors for every development period after that year's latest available data.
+    #[pyo3(name = "get_IBNER_pattern")]
+    fn get_ibner_pattern<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        map_to_dict(py, &self.inner.ibner_pattern())
+    }
+
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let tri = Triangle {
+            inner: core::Triangle::new(
+                self.inner.cells.clone(),
+                Some(self.inner.origin_years.clone()),
+                Some(self.inner.dev_periods.clone()),
+            ),
+        };
+        let d = PyDict::new(py);
+        d.set_item("triangle", Bound::new(py, tri)?.call_method0("to_dict")?)?;
+        Ok(d)
+    }
+
+    #[classmethod]
+    fn from_dict<'py>(cls: &Bound<'py, PyType>, d: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        let t = d
+            .get_item("triangle")?
+            .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("triangle"))?;
+        let tri = py.get_type::<Triangle>().call_method1("from_dict", (t,))?;
+        cls.call1((tri,))
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+        reduce(slf.as_any())
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Triangle>()?;
+    m.add_class::<IBNERPatternExtractor>()?;
     Ok(())
 }

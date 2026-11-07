@@ -69,5 +69,21 @@ class TestIBNERPatternExtractor(unittest.TestCase):
         expected_2022 = 175/100
         self.assertAlmostEqual(pattern[2022], expected_2022)
 
+    def test_strict_type_and_round_trip(self):
+        import copy
+        import pickle
+
+        with self.assertRaises(TypeError):
+            IBNERPatternExtractor(triangle={2020: {12: 1.0}})
+        for clone in (copy.deepcopy(self.extractor), pickle.loads(pickle.dumps(self.extractor))):
+            self.assertEqual(clone.get_IBNER_pattern(), self.extractor.get_IBNER_pattern())
+            self.assertEqual(list(clone.get_IBNER_pattern()), [2020, 2021, 2022])
+
+    def test_zero_division_surfaces_at_construction(self):
+        tri = Triangle(triangle={2020: {12: 0.0, 24: 5.0}})
+        with self.assertRaisesRegex(ZeroDivisionError, "float division by zero"):
+            IBNERPatternExtractor(triangle=tri)
+
+
 if __name__ == "__main__":
     unittest.main()

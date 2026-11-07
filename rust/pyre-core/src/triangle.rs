@@ -414,6 +414,168 @@ pub fn fmt_2f(x: f64) -> String {
     }
 }
 
+///
+/// Extracts an IBNER-sensitive development pattern from a claims `Triangle`.
+///
+/// The N-triangle / D-triangle terminology and the underlying idea of
+/// separating genuine IBNR emergence from IBNER (incurred-but-not-enough-
+/// reported) development on already-known claims follow:
+///
+/// ```text
+///     Schnieper, R. (1991), "Separating True IBNR and IBNER Claims,"
+///     ASTIN Bulletin, 21(1), pp. 111-127.
+///     https://www.casact.org/sites/default/files/database/astin_vol21no1_111.pdf
+/// ```
+///
+/// **This class approximates, rather than reimplements, Schnieper's
+/// estimator.** In his paper, N_ij is the amount of genuinely new (IBNR)
+/// claims first recorded in development year j, and D_ij is the net
+/// decrease in already-known claims amount between development year j-1
+/// and j (the IBNER component) -- both derived from claim-level detail
+/// (which individual claims were already known versus newly reported
+/// each period). That decomposition is not recoverable from an
+/// already-aggregated cumulative triangle alone, which is the only input
+/// this class ever receives.
+///
+/// This was checked directly against Schnieper's own worked example
+/// (Section 2.1, p.113-114: 3 accident years, E_1=20, E_2=25, E_3=32
+/// claims; X-triangle rows [3, 5, 6.5], [2.5, 5], [5.5]; his N-triangle
+/// rows [3, 3, 1], [2.5, 3.5], [5.5]; his D-triangle rows [-, 1, -0.5],
+/// [-, 1], [-]). Feeding his X-triangle into this class reproduces his
+/// X-triangle as `_N_triangle` (because this class's `_N_triangle` is
+/// just the raw cumulative input), not his N-triangle, and produces
+/// age-to-age *ratios* as `_D_triangle`, not his absolute IBNER
+/// decreases -- so no golden-value test against that example is included
+/// here; it would not (and should not be made to) pass against this
+/// simplified implementation.
+///
+/// In other words: `_N_triangle` here is the cumulative triangle itself,
+/// and `_D_triangle` is the ordinary age-to-age development factor
+/// between consecutive cumulative values. `get_IBNER_pattern` applies the
+/// average of those ratios across every development period beyond each
+/// origin year's latest observation -- a simplified, chain-ladder-style
+/// proxy for Schnieper's claim-level IBNER adjustment, useful as a quick
+/// IBNER-aware development pattern but not a statistically equivalent
+/// estimator to the one in the cited paper.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IbnerPatternExtractor {
+    pub cells: Cells,
+    pub origin_years: Vec<i64>,
+    pub dev_periods: Vec<i64>,
+    pub n_triangle: Cells,
+    pub d_triangle: Cells,
+}
+
+impl IbnerPatternExtractor {
+    /// Snapshot `triangle` and compute N and D eagerly, as the Python `__init__` did.
+    pub fn new(triangle: &Triangle) -> Result<Self, CurveError> {
+        let empty_rows = || -> Cells {
+            triangle.origin_years.iter().map(|oy| (*oy, IndexMap::new())).collect()
+        };
+        let mut ex = IbnerPatternExtractor {
+            cells: triangle.cells.clone(),
+            origin_years: triangle.origin_years.clone(),
+            dev_periods: triangle.dev_periods.clone(),
+            n_triangle: empty_rows(),
+            d_triangle: empty_rows(),
+        };
+        ex.compute_n_and_d()?;
+        Ok(ex)
+    }
+
+    /// Compute the N (cumulative) and D (age-to-age development factor) triangles.
+    pub fn compute_n_and_d(&mut self) -> Result<(), CurveError> {
+        for &oy in &self.origin_years {
+            let cumulative: Vec<Option<f64>> = self
+                .dev_periods
+                .iter()
+                .map(|d| self.cells.get(&oy).and_then(|r| r.get(d)).copied().flatten())
+                .collect();
+            for (idx, &d) in self.dev_periods.iter().enumerate() {
+                let n_row = self.n_triangle.entry(oy).or_default();
+                let Some(current) = cumulative[idx] else {
+                    n_row.insert(d, None);
+                    self.d_triangle.entry(oy).or_default().insert(d, None);
+                    continue;
+                };
+                n_row.insert(d, Some(current));
+                let value = if idx == 0 {
+                    // Raw value here; the normalized D triangle sets the first period to 1.0.
+                    Some(current)
+                } else {
+                    match cumulative[idx - 1] {
+                        Some(prev) => Some(fdiv(current, prev)?),
+                        None => None,
+                    }
+                };
+                self.d_triangle.entry(oy).or_default().insert(d, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The N triangle (cumulative values).
+    pub fn n_triangle(&self) -> Triangle {
+        Triangle::new(self.n_triangle.clone(), None, None)
+    }
+
+    /// The D triangle cells (age-to-age factors, first period normalized to 1.0).
+    pub fn d_triangle_cells(&self) -> Cells {
+        let mut normalized = Cells::new();
+        for &oy in &self.origin_years {
+            let row = normalized.entry(oy).or_default();
+            for (idx, d) in self.dev_periods.iter().enumerate() {
+                let value = self.d_triangle.get(&oy).and_then(|r| r.get(d)).copied().flatten();
+                if let Some(v) = value {
+                    row.insert(*d, Some(if idx == 0 { 1.0 } else { v }));
+                }
+            }
+        }
+        normalized
+    }
+
+    pub fn d_triangle_normalized(&self) -> Triangle {
+        Triangle::new(self.d_triangle_cells(), None, None)
+    }
+
+    /// Per origin year, the product of the average age-to-age factors for every development
+    /// period after that year's latest available data.
+    pub fn ibner_pattern(&self) -> IndexMap<i64, f64> {
+        let d_cells = self.d_triangle_cells();
+        let mut avg_ratio: IndexMap<i64, f64> = IndexMap::new();
+        for &d in &self.dev_periods {
+            let vals: Vec<f64> = self
+                .origin_years
+                .iter()
+                .filter_map(|oy| d_cells.get(oy).and_then(|r| r.get(&d)).copied().flatten())
+                .collect();
+            if !vals.is_empty() {
+                avg_ratio.insert(d, py_sum(vals.iter().copied()) / vals.len() as f64);
+            }
+        }
+
+        let mut pattern = IndexMap::new();
+        for &oy in &self.origin_years {
+            let latest = self
+                .dev_periods
+                .iter()
+                .filter(|d| self.cells.get(&oy).is_some_and(|r| r.contains_key(*d)))
+                .max()
+                .copied();
+            let mut factor = 1.0_f64;
+            if let Some(latest) = latest {
+                for &d in &self.dev_periods {
+                    if d > latest {
+                        factor *= avg_ratio.get(&d).copied().unwrap_or(1.0);
+                    }
+                }
+            }
+            pattern.insert(oy, factor);
+        }
+        pattern
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +607,48 @@ mod tests {
     fn display_rounds() {
         assert_eq!(fmt_2f(1.005), "1.00");
         assert_eq!(fmt_2f(2.5), "2.50");
+    }
+
+    fn ibner_tri() -> Triangle {
+        let mut cells = Cells::new();
+        for (oy, row) in [
+            (2020, vec![(12, 100.0), (24, 150.0), (36, 175.0)]),
+            (2021, vec![(12, 120.0), (24, 180.0)]),
+            (2022, vec![(12, 110.0)]),
+        ] {
+            cells.insert(oy, row.into_iter().map(|(d, v)| (d, Some(v))).collect());
+        }
+        Triangle::new(cells, None, None)
+    }
+
+    #[test]
+    fn ibner_n_and_d() {
+        let ex = IbnerPatternExtractor::new(&ibner_tri()).unwrap();
+        assert_eq!(ex.n_triangle[&2020][&24], Some(150.0));
+        assert_eq!(ex.d_triangle[&2020][&12], Some(100.0));
+        assert_eq!(ex.d_triangle[&2020][&24], Some(1.5));
+        assert_eq!(ex.n_triangle[&2022][&36], None);
+        let d = ex.d_triangle_normalized();
+        assert_eq!(d.get_value(2020, 12), Some(1.0));
+        assert_eq!(d.get_value(2020, 36), Some(175.0 / 150.0));
+        assert_eq!(ex.n_triangle().get_value(2020, 36), Some(175.0));
+    }
+
+    #[test]
+    fn ibner_pattern() {
+        let ex = IbnerPatternExtractor::new(&ibner_tri()).unwrap();
+        let p = ex.ibner_pattern();
+        assert_eq!(p.keys().copied().collect::<Vec<_>>(), vec![2020, 2021, 2022]);
+        assert_eq!(p[&2020], 1.0);
+        assert!((p[&2021] - 175.0 / 150.0).abs() < 1e-12);
+        assert!((p[&2022] - 175.0 / 100.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ibner_zero_prev_errors() {
+        let mut cells = Cells::new();
+        cells.insert(2020, [(12, Some(0.0)), (24, Some(5.0))].into_iter().collect());
+        let err = IbnerPatternExtractor::new(&Triangle::new(cells, None, None)).unwrap_err();
+        assert_eq!(err, CurveError::FloatZeroDivision);
     }
 }
