@@ -55,6 +55,15 @@ class TestTreatyCore(unittest.TestCase):
             m.contract_id = False
         self.assertEqual(m.contract_id, "7")
 
+    def test_contract_from_dict_missing_key_raises_key_error(self):
+        d = RIContract(make_meta(), [make_layer()]).to_dict()
+        for key in ("contract_meta_data", "layers"):
+            with self.subTest(key=key):
+                partial = {k: v for k, v in d.items() if k != key}
+                with self.assertRaises(KeyError) as cm:
+                    RIContract.from_dict(partial)
+                self.assertEqual(cm.exception.args, (key,))
+
     def test_reinstatement_cost_keys_coerced(self):
         self.assertEqual(make_layer(reinstatement_cost={"1": 1.0}).reinstatement_cost, {1: 1.0})
 

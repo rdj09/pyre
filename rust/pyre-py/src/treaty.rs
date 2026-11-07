@@ -1,7 +1,7 @@
 //! Bindings for the scalar layer loss functions and the treaty classes.
 use chrono::NaiveDate;
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::treaty::{self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec};
@@ -640,7 +640,7 @@ impl RIContract {
         d: &Bound<'py, PyDict>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = cls.py();
-        let missing = |k: &str| PyTypeError::new_err(format!("missing key '{k}'"));
+        let missing = |k: &str| PyKeyError::new_err(k.to_string());
         let meta_d = d
             .get_item("contract_meta_data")?
             .ok_or_else(|| missing("contract_meta_data"))?;
