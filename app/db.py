@@ -100,10 +100,11 @@ def _snapshot_to_json(snapshot: ModelSnapshot) -> bytes:
 
 
 def _snapshot_from_json(blob: bytes) -> ModelSnapshot:
-    """Decode a snapshot blob. Raises ValueError if it is not a valid schema-1 snapshot."""
+    """Decode a snapshot blob. Raises ValueError if it is not a valid schema-1 snapshot
+    (including JSON nested too deeply to decode, which json.loads reports as RecursionError)."""
     try:
         payload = json.loads(bytes(blob).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ValueError(f"snapshot is not valid UTF-8 JSON: {exc}") from None
     if not isinstance(payload, dict):
         raise ValueError("snapshot top level is not an object")

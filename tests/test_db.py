@@ -471,6 +471,14 @@ class TestJsonSnapshots(unittest.TestCase):
         with self.assertRaises(IncompatibleSnapshotError):
             load_version(self.path, 1)
 
+    def test_deeply_nested_blob_incompatible(self):
+        # json.loads raises RecursionError (not ValueError) on pathological nesting.
+        from app.db import IncompatibleSnapshotError, load_version
+
+        self._insert_blob(b"[" * 200_000 + b"]" * 200_000)
+        with self.assertRaises(IncompatibleSnapshotError):
+            load_version(self.path, 1)
+
     def test_blob_is_json(self):
         import json
 
