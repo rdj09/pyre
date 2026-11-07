@@ -12,11 +12,13 @@ point at the file instead.
 
 ## Project Overview
 
-**pyRE** — Python package for non-life reinsurance pricing and analysis. Pure Python 3.10+, no external runtime dependencies. Build system: Hatch. Docs: MkDocs/Material → GitHub Pages. License: MIT. Version: 0.0.1 (Beta).
+**pyRE** — Python package for non-life reinsurance pricing and analysis. Python 3.10+ with a Rust core (PyO3 extension `pyre._core`), no external runtime Python dependencies. Build system: maturin (wheels; abi3) + Hatch (envs/docs). Docs: MkDocs/Material → GitHub Pages. License: MIT. Version: 0.0.1 (Beta).
 
 ## Commands
 
 ```bash
+maturin develop --release       # build the Rust core into src/pyre/_core*.pyd (needs Rust; dev venv `.venv-dev`, Python 3.12)
+cargo test --workspace          # Rust unit tests (rust/pyre-core)
 pytest                          # run all tests (src-layout: pythonpath=["src", "."] set in pyproject.toml)
 pytest tests/test_claims.py -v  # module-specific
 pytest -q --ignore=tests/test_exposure_curve_fitting.py  # skip scipy-dependent test
@@ -30,7 +32,7 @@ hatch run docs:deploy           # publish to gh-pages
 
 hatch run brand:build           # regenerate app/assets/ AND docs/assets/ (Freyja wordmark, favicon, Montserrat woff2)
 
-pip install -e .                # editable install for development
+pip install -e .                # editable install (builds the Rust core via maturin)
 pip install -e ".[panel]"       # install with the Panel treaty pricing workbench's deps
 pip install -e ".[excel]"       # install with headless Excel (.xlsx) read/write support
 pip install -e ".[curve-fitting]" # install with curve-fitting deps (numpy/scipy/pandas/matplotlib)
@@ -44,13 +46,15 @@ hatch run panel:serve           # serve app/main.py at localhost (panel serve, -
 
 | Path | Purpose |
 |------|---------|
-| `enums.py` | **Single home for all enums** — `ClaimYearType`, `ExposureBasis`, `ClaimTriggerBasis`, `IndexationClauseType`, `ContractType`, `SeverityDistribution`, `FrequencyDistribution` |
-| `_container.py` | Generic `ItemContainer[T]` base — provides `append`, `__iter__`, `__len__`, `__getitem__` (slice returns typed subclass), `__repr__` |
+| `enums.py` | **Single home for all enums** — `ClaimYearType`, `ExposureBasis`, `ClaimTriggerBasis`, `IndexationClauseType`, `ContractType`, `SeverityDistribution`, `FrequencyDistribution`, `CurveType` |
+| `_core.pyi` | Type stubs + docstrings for the Rust extension `pyre._core` (zero mypy errors required; mkdocs renders API docs from it) |
 | `claims/` | `Claim`, `ClaimDevelopmentHistory`, `ClaimsMetaData`, `Claims`, `Triangle`, `IBNERPatternExtractor` |
 | `exposures/` | `Exposure`, `ExposureMetaData`, `ExposureValues`, `Exposures` |
 | `treaty/` | `RILayer`, `RIContractMetadata`, `RIContract`, layer loss functions |
 | `models/` | `Experience/`, `Exposure/`, `AggregateFeatures/` submodules + `trending.py` |
 | `io_excel/` | Headless `.xlsx` read/write (`read_claims`, `read_exposures`, `write_triangle`, `write_experience_rating_results`, `write_exposure_rating_results`) — optional, requires `pip install -e ".[excel]"` |
+| `rust/pyre-core/` (top-level) | Pure-Rust numerical kernels, no PyO3 — `cargo test --workspace` |
+| `rust/pyre-py/` (top-level) | PyO3 bindings: pyclasses (`Claim(s)`, `Exposure(s)`, treaty classes, `Triangle`, ...) and kernels, built as `pyre._core`; Python modules re-export from it |
 | `rate_monitoring/` | Rate adequacy and rate change tracking |
 | `exceptions/` | `GeneralException`, `ExposureException`, `ClaimsException`, `ContractException` |
 
@@ -64,7 +68,7 @@ Commands above). Layout:
 |------|---------|
 | `app/service.py` | Pure-Python core (no `import panel`) — CSV parsing into `Claims`/`Exposures`, form-dict → `RIContractMetadata`/`RILayer`, `run_pricing()` → `PricingResults` (pandas DataFrames). Unit-tested in `tests/test_app_service.py` without a running server. |
 | `app/state.py` | Panel-free shared state (`WorkbenchState`) holding the current contract/layers/claims/exposures/results, plus `loaded_version_id` (the saved version currently loaded, if any). |
-| `app/db.py` | SQLite model-versioning repository (stdlib `sqlite3` + `pickle`, no new deps) — `save_version`/`load_version`/`list_versions`/`copy_version`/`delete_version`/`set_final`/`diff_versions`. Relational tables for version/lineage metadata and cached per-layer-year/exposure results; full input object graph (claims/exposures/contract+layers) pickled into `inputs_blob`. `IncompatibleSnapshotError` on a pyre-version mismatch when unpickling. DB file: `data/workbench.db` (gitignored, created on first run via `init_db`). Unit-tested in `tests/test_db.py`. |
+| `app/db.py` | SQLite model-versioning repository (stdlib `sqlite3` + `json`, no new deps) — `save_version`/`load_version`/`list_versions`/`copy_version`/`delete_version`/`set_final`/`diff_versions`. Relational tables for version/lineage metadata and cached per-layer-year/exposure results; full input object graph (claims/exposures/contract+layers) serialised as JSON (`schema` 1) into `inputs_blob`. `IncompatibleSnapshotError` on an unsupported schema. DB file: `data/workbench.db` (gitignored, created on first run via `init_db`). Unit-tested in `tests/test_db.py`. |
 | `app/pages/` | Panel UI pages: `contract_config.py`, `data_loading.py` (both seed their widgets from `WorkbenchState` if already populated, e.g. after loading a saved version), `results.py` (Run/Save Version/Recalculate + "Export to Excel" via `pyre.io_excel.write_experience_rating_results` into an in-memory buffer — needs the `excel` extra), `model_library.py` ("Saved Models" tab — catalog/Load/Copy/Delete/Mark Final), `compare.py` ("Compare" tab — pick two saved versions, view `diff_versions`). Only these and `app/main.py` import `panel`. |
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). **Not** `app.py` — Bokeh's script loader would register it as module `app`, shadowing the `app` package. |
 | `app/theme.py` | Freyja branding (Panel-only — design, header/footer, favicon, dark-mode toggle). Colours/type only from `app/assets/freyja.css`. |
@@ -80,11 +84,11 @@ selectable in the Panel UI (`app/pages/contract_config.py`).
 
 ### Key design patterns (post-refactor, develop branch)
 
-**`@dataclass` for data-holding classes** (`ClaimDevelopmentHistory`, `ClaimsMetaData`, `ExposureMetaData`, `ExposureValues`, `RILayer`, `RIContractMetadata`). Required fields before optional; cross-field validation in `__post_init__`; mutation validation via `__setattr__` where needed (e.g. date ordering, non-negative checks); computed values stay `@property`. Exception: `ClaimDevelopmentHistory` validates list lengths lazily, only in `cumulative_reserved_amount` — no construction-time check.
+**Data-holding classes are Rust pyclasses with dataclass-style behaviour** (`ClaimDevelopmentHistory`, `ClaimsMetaData`, `ExposureMetaData`, `ExposureValues`, `RILayer`, `RIContractMetadata`). Required fields before optional; cross-field validation in `__post_init__`; mutation validation via `__setattr__` where needed (e.g. date ordering, non-negative checks); computed values stay `@property`. Exception: `ClaimDevelopmentHistory` validates list lengths lazily, only in `cumulative_reserved_amount` — no construction-time check.
 
 **Centralized enums** — all in `src/pyre/enums.py`, never in domain modules: `from pyre.enums import X`.
 
-**`ItemContainer[T]`** — base for `Claims`/`Exposures`; both take `list[T]`, expose a domain alias property with setter; domain-specific properties (`modelling_years`, etc.) live on the subclass.
+**Containers** — `Claims`/`Exposures` (Rust, shared helpers in `rust/pyre-py/src/container.rs`) take `list[T]`, expose a domain alias property with setter, support slicing that returns the same subclass.
 
 **Public API** — `from pyre import Claims` works; names are re-exported from `src/pyre/__init__.py` via subpackage `__init__.py`. Add new public classes there.
 
@@ -104,7 +108,7 @@ pyre/
 │   ├── __init__.py            # public API surface (from pyre import ...)
 │   ├── __about__.py           # version = "0.0.1"
 │   ├── enums.py               # ALL enums live here
-│   ├── _container.py          # ItemContainer[T] generic base
+│   ├── _core.pyi              # stubs for the Rust extension pyre._core
 │   ├── claims/
 │   ├── exposures/
 │   ├── treaty/
@@ -115,22 +119,27 @@ pyre/
 │   ├── io_excel/               # optional, requires pip install -e ".[excel]"
 │   ├── rate_monitoring/
 │   └── exceptions/
-├── tests/                     # unittest.TestCase style; 217 passed (full suite, excel extra installed); +1 skipped in test_exposure_curve_fitting.py without the curve-fitting extra
+├── tests/                     # unittest.TestCase style; 342 passed, 2 skipped (curve-fitting extra installed)
 ├── docs/                      # MkDocs source
 ├── pyproject.toml             # Hatch, ruff, mypy, pytest, coverage config
+├── rust/                      # Cargo workspace: pyre-core (pure Rust), pyre-py (PyO3 -> pyre._core)
+├── benchmarks/                # bench.py + results.md
 └── mkdocs.yml
 ```
 
 ## Known Test State
 
-`main`/`develop`: `pytest` → **217 passed** (with `excel` extra installed;
-no `--ignore` needed). `test_exposure_curve_fitting.py` self-skips (1
-skipped, not a collection error) without the `curve-fitting` extra — install
+`main`/`develop`: `pytest` → **342 passed, 2 skipped** (`.venv-dev`, with
+`excel`, `panel` and `curve-fitting` extras; needs a fresh `maturin develop
+--release`). `test_exposure_curve_fitting.py` self-skips without the
+`curve-fitting` extra — install
 it (see Commands) to run it for real. A red suite on `main`/`develop` is a
 new regression — don't assume pre-existing failure without checking `git log`.
 
 If this count drifts from reality (new tests added since), trust a fresh
 `pytest` run over this file — don't propagate a stale number further.
+
+**Rust-core rules**: list/dict getters return copies (assign a new list to persist); Rust kernels ignore Python overrides of data properties; tests that purge `pyre.*` from `sys.modules` must restore it (pyclasses cache `pyre.enums`); after any Rust change rerun `maturin develop --release`; `tests/golden/expected.json` is frozen at tag `pre-rust-core` — never regenerate.
 
 **Double-import trap**: some tests import via `src.pyre.*` instead of
 `pyre.*`. Under `pythonpath=["src", "."]` both resolve to distinct module
@@ -139,7 +148,7 @@ raised under the other import path. Write new code/tests against `pyre.*`.
 
 ## Tooling (configured in pyproject.toml)
 
-- **ruff**: `line-length=100`, `target-version=py310`, rules E/F/I/N/W/B, `N999` ignored (needed for `exposure_ILF_fitting.py`/`exposure_ILF_functions.py` — uppercase "ILF" in the filename)
+- **ruff**: `line-length=100`, `target-version=py310`, rules E/F/I/N/W/B, `N999` ignored (needed for `exposure_ILF_fitting.py`/`exposure_ILF_functions.py` — uppercase "ILF" in the filename); `_core.pyi` has per-file ignores (E402/E501/I001/N802)
 - **mypy**: non-strict, `python_version=3.10`, `ignore_missing_imports=true`
 - **pytest**: `addopts="--tb=short"`, `pythonpath=["src", "."]` (the `.` lets tests import the top-level `app/` package)
 - **pytest-cov**: `source_pkgs=["pyre","tests"]`, branch coverage

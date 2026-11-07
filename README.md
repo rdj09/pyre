@@ -29,18 +29,27 @@
 
 ## Installation
 
-To install the package, clone the repository and install the dependencies:
+Install a prebuilt wheel from [GitHub Releases](https://github.com/rdj09/pyre/releases)
+(no Rust toolchain needed; one `abi3` wheel per platform covers Python 3.10+):
+
+```bash
+pip install pyre-0.0.1-<platform>.whl
+```
+
+Building from source needs a [Rust toolchain](https://rustup.rs/) and
+[maturin](https://www.maturin.rs/):
 
 ```bash
 git clone https://github.com/rdj09/pyre.git
 cd pyre
-pip install -e .
+pip install maturin
+maturin develop --release     # compiles the Rust core into src/pyre/_core*
+pip install -e ".[panel,excel]"   # optional extras (maturin does not install them)
 ```
 
-Optional extras: `pip install -e ".[panel]"` for the Panel treaty pricing
-workbench, `pip install -e ".[excel]"` for headless Excel I/O, or
-`pip install -e ".[panel,excel]"` for both — the latter is required for the
-workbench's "Export to Excel" button.
+Optional extras: `[panel]` for the Panel treaty pricing workbench, `[excel]`
+for headless Excel I/O, `[panel,excel]` for both (the latter is required for
+the workbench's "Export to Excel" button).
 
 ## Quick Start
 

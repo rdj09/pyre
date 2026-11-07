@@ -12,20 +12,31 @@
 - **Treaty Pricing Workbench**: An optional [Panel](https://panel.holoviz.org/) dashboard for configuring a contract, loading claims/exposures, and viewing ceded-loss results — see [Treaty Pricing Workbench](workbench.md)
 
 ## Installation
-To install the package, clone the repository and install the dependencies:
+
+Install a prebuilt wheel from [GitHub Releases](https://github.com/rdj09/pyre/releases)
+(no Rust toolchain needed; one `abi3` wheel per platform covers Python 3.10+):
+
+```bash
+pip install pyre-0.0.1-<platform>.whl
+```
+
+Building from source needs a [Rust toolchain](https://rustup.rs/) and
+[maturin](https://www.maturin.rs/):
 
 ```bash
 git clone https://github.com/rdj09/pyre.git
 cd pyre
-pip install -e .
-
-# Optional: install the Panel treaty pricing workbench's dependencies too
-pip install -e ".[panel]"
+pip install maturin
+maturin develop --release     # compiles the Rust core into src/pyre/_core*
+pip install -e ".[panel,excel]"   # optional extras (maturin does not install them)
 ```
 
-The core `pyre` package has **zero runtime dependencies** by design — the
-`panel` extra (pulling in `panel` and `pandas`) is only needed to run the
-[Treaty Pricing Workbench](workbench.md).
+Optional extras: `[panel]` for the [Treaty Pricing Workbench](workbench.md), `[excel]`
+for headless Excel I/O, `[panel,excel]` for both (the latter is required for
+the workbench's "Export to Excel" button).
+
+The core `pyre` package has **zero runtime Python dependencies**; the numerical
+core is a compiled Rust extension (`pyre._core`), shipped inside the wheel.
 
 ## Quick Start
 Here's a simple example of how to use the package to analyze claims data:
