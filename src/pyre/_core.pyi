@@ -6,6 +6,8 @@ def franchise_calculation(gross_amount: float, attachment: float, limit: float) 
 def surplus_share_calculation(
     gross_amount: float, sum_insured: float, retained_line: float, surplus_limit: float
 ) -> float: ...
+def _raise_pyre_exception(cls: str, message: str, id: Optional[str] = None) -> None:
+    """Test hook: raise ``pyre.exceptions.<cls>(message, id)`` as the bindings do."""
 
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import date

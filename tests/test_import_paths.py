@@ -1,4 +1,6 @@
+import sys
 import unittest
+from datetime import date
 from pathlib import Path
 
 
@@ -19,6 +21,48 @@ class TestImportPaths(unittest.TestCase):
             if "from src." in text or "import src." in text:
                 offenders.append(str(path))
         self.assertEqual(offenders, [])
+
+
+class TestReimportAfterPurge(unittest.TestCase):
+    """Panel --autoreload purges ``pyre.*`` from sys.modules and re-imports it, while the
+    ``pyre._core`` extension stays loaded. Rust must then use the NEW enum/exception classes."""
+
+    def test_rust_uses_reimported_enums_and_exceptions(self):
+        import pyre
+        from pyre.enums import ClaimYearType
+
+        # Prime any lazily-cached module lookups with the ORIGINAL classes first.
+        pyre.ClaimsMetaData("C0", "GBP", claim_year_basis=ClaimYearType.ACCIDENT_YEAR)
+
+        saved = {n: m for n, m in sys.modules.items() if n == "pyre" or n.startswith("pyre.")}
+        for name in saved:
+            if name != "pyre._core":
+                del sys.modules[name]
+        try:
+            import pyre.enums
+            import pyre.exceptions.exceptions as exc_mod
+            from pyre import ClaimsMetaData
+
+            new_cyt = pyre.enums.ClaimYearType
+            self.assertIsNot(new_cyt, saved["pyre.enums"].ClaimYearType)
+            meta = ClaimsMetaData(
+                "C1",
+                "GBP",
+                claim_year_basis=new_cyt.REPORTED_YEAR,
+                report_date=date(2020, 1, 1),
+            )
+            self.assertIs(meta.claim_year_basis, new_cyt.REPORTED_YEAR)
+
+            from pyre._core import _raise_pyre_exception
+
+            with self.assertRaises(exc_mod.ContractException):
+                _raise_pyre_exception("ContractException", "boom", "K1")
+            with self.assertRaises(exc_mod.ClaimsException):
+                _raise_pyre_exception("ClaimsException", "boom", "C1")
+        finally:
+            for name in [n for n in sys.modules if n == "pyre" or n.startswith("pyre.")]:
+                del sys.modules[name]
+            sys.modules.update(saved)
 
 
 if __name__ == "__main__":
