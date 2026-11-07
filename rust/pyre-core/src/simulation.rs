@@ -81,32 +81,41 @@ fn count_sampler(freq: Frequency) -> Result<CountSampler, SimError> {
             }
         }
         Frequency::NegativeBinomial { r, p } => {
-            let scale = (1.0 - p) / p;
-            if scale == 0.0 {
-                return Ok(CountSampler::Zero);
+            // Validated up front: p = 0 divides by zero, p = 1 gives a zero Gamma scale.
+            if !(p > 0.0 && p < 1.0) {
+                return Err(SimError::InvalidParameter(format!(
+                    "invalid negative binomial parameters: p must satisfy 0 < p < 1, got {p}"
+                )));
+            }
+            if !(r.is_finite() && r > 0.0) {
+                return Err(SimError::InvalidParameter(format!(
+                    "invalid negative binomial parameters: r must be finite and > 0, got {r}"
+                )));
             }
             Ok(CountSampler::Mixed(
-                Gamma::new(r, scale).map_err(invalid("negative binomial"))?,
+                Gamma::new(r, (1.0 - p) / p).map_err(invalid("negative binomial"))?,
             ))
         }
     }
 }
 
 impl CountSampler {
-    fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> u64 {
-        match self {
+    fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<u64, SimError> {
+        Ok(match self {
             CountSampler::Zero => 0,
             CountSampler::Poisson(d) => d.sample(rng) as u64,
             CountSampler::Mixed(g) => {
                 let lam: f64 = g.sample(rng);
                 if lam <= 0.0 {
+                    // A Gamma draw can underflow to exactly 0: no claims this year.
                     0
                 } else {
-                    // Poisson::new only fails for lam <= 0 or non-finite.
-                    Poisson::new(lam).map(|d| d.sample(rng) as u64).unwrap_or(0)
+                    // Poisson::new also fails for a non-finite lam or lam > MAX_LAMBDA
+                    // (e.g. p = 1e-30): raise, like the direct Poisson path.
+                    poisson(lam)?.sample(rng) as u64
                 }
             }
-        }
+        })
     }
 }
 
@@ -158,7 +167,7 @@ pub fn simulate_ceded_losses(
     let mut totals = vec![0.0f64; layers.len()];
     for _ in 0..n_simulations {
         totals.iter_mut().for_each(|t| *t = 0.0);
-        let n = counts.sample(&mut rng);
+        let n = counts.sample(&mut rng)?;
         for _ in 0..n {
             let gross = sevs.sample(&mut rng);
             for (t, l) in totals.iter_mut().zip(layers) {
@@ -220,6 +229,30 @@ mod tests {
         assert_eq!(a, b);
         let mean = a[0].iter().sum::<f64>() / 50.0;
         assert!((mean / (1000.0 * 50.0 / 49.0) - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn negative_binomial_bad_parameters_are_invalid_not_zero_claims() {
+        let s = Severity::Pareto {
+            x_m: 1.0,
+            alpha: 50.0,
+        };
+        for (r, p) in [
+            (4.0, 0.0),
+            (4.0, 1e-30),
+            (4.0, 1.0),
+            (4.0, -0.5),
+            (4.0, f64::NAN),
+            (0.0, 0.5),
+            (f64::INFINITY, 0.5),
+        ] {
+            let f = Frequency::NegativeBinomial { r, p };
+            let res = simulate_ceded_losses(f, s, &[pass_through()], 10, Some(1));
+            assert!(
+                matches!(res, Err(SimError::InvalidParameter(_))),
+                "r={r} p={p}: {res:?}"
+            );
+        }
     }
 
     #[test]

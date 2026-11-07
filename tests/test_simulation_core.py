@@ -99,6 +99,17 @@ class TestSimulationKernel(unittest.TestCase):
                 [_layer(layer_type=ContractType.SURPLUS_SHARE)], 1, 1,
             )
 
+    def test_negbin_invalid_p_raises_value_error(self):
+        # p=1e-30 makes the Gamma-mixed Poisson rate overflow Poisson's limit; it used to
+        # silently simulate 0 claims instead of raising like the direct Poisson path.
+        for p in (0.0, 1e-30):
+            with self.subTest(p=p):
+                with self.assertRaises(ValueError):
+                    _core.simulate_ceded_losses(
+                        "NEGATIVE_BINOMIAL", {"r": 4.0, "p": p}, "PARETO",
+                        {"x_m": 1.0, "alpha": 2.0}, [_layer()], 10, 1,
+                    )
+
     def test_tail_measure_matches_python_reference(self):
         losses = [5.0, 1.0, 9.0, 3.0, 7.0, 2.0, 8.0, 4.0, 6.0, 10.0, 0.0]
         for c in (0.0, 0.5, 0.9, 0.95, 0.995, 1.0):
