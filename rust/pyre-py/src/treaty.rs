@@ -1,12 +1,13 @@
 //! Bindings for the scalar layer loss functions and the treaty classes.
 use chrono::NaiveDate;
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::treaty::{self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec};
 
 use crate::convert::{core_err, enum_from_obj, name_to_enum, pyre_exc};
+use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const LAYER_FIELDS: [&str; 18] = [
     "layer_id",
@@ -153,82 +154,6 @@ fn collect_layers(layers: &Bound<'_, PyAny>) -> PyResult<Vec<Py<RILayer>>> {
         .try_iter()?
         .map(|item| Ok(item?.downcast_into::<RILayer>()?.unbind()))
         .collect()
-}
-
-// ---- generic dataclass-style helpers ---------------------------------------------------
-
-fn dataclass_repr(slf: &Bound<'_, PyAny>, names: &[&str]) -> PyResult<String> {
-    let qualname: String = slf.get_type().getattr("__qualname__")?.extract()?;
-    let mut parts = Vec::with_capacity(names.len());
-    for name in names {
-        parts.push(format!("{name}={}", slf.getattr(*name)?.repr()?));
-    }
-    Ok(format!("{qualname}({})", parts.join(", ")))
-}
-
-/// Field dict in declaration order; enums become member names and dates ISO strings.
-fn dataclass_to_dict<'py>(slf: &Bound<'py, PyAny>, names: &[&str]) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(slf.py());
-    for name in names {
-        let v = slf.getattr(*name)?;
-        let v = match *name {
-            "layer_type" | "trigger_basis" | "indexation_clause" => v.getattr("name")?,
-            "inception_date" | "expiration_date" => v.call_method0("isoformat")?,
-            _ => v,
-        };
-        d.set_item(*name, v)?;
-    }
-    Ok(d)
-}
-
-fn parse_iso(s: &str) -> PyResult<NaiveDate> {
-    s.parse::<NaiveDate>()
-        .map_err(|_| PyValueError::new_err(format!("Invalid isoformat string: '{s}'")))
-}
-
-/// Copy `d` into kwargs, mapping enum-name strings to members and ISO strings to dates.
-fn kwargs_from_dict<'py>(
-    d: &Bound<'py, PyDict>,
-    enum_fields: &[(&str, &str)],
-    date_fields: &[&str],
-) -> PyResult<Bound<'py, PyDict>> {
-    let py = d.py();
-    let kwargs = PyDict::new(py);
-    for (k, v) in d.iter() {
-        let key: String = k.extract()?;
-        if let Some((_, cls)) = enum_fields.iter().find(|(f, _)| *f == key) {
-            if let Ok(name) = v.extract::<String>() {
-                kwargs.set_item(&key, name_to_enum(py, cls, &name)?)?;
-                continue;
-            }
-        } else if date_fields.contains(&key.as_str()) {
-            if let Ok(s) = v.extract::<String>() {
-                kwargs.set_item(&key, parse_iso(&s)?.into_pyobject(py)?)?;
-                continue;
-            }
-        }
-        kwargs.set_item(&key, v)?;
-    }
-    Ok(kwargs)
-}
-
-fn reduce<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    let from_dict = slf.get_type().getattr("from_dict")?;
-    let args = PyTuple::new(slf.py(), [slf.call_method0("to_dict")?])?;
-    PyTuple::new(slf.py(), [from_dict, args.into_any()])
-}
-
-fn bool_result(py: Python<'_>, eq: bool, op: CompareOp) -> PyObject {
-    match op {
-        CompareOp::Eq => eq.into_pyobject(py).unwrap().to_owned().into_any().unbind(),
-        CompareOp::Ne => (!eq)
-            .into_pyobject(py)
-            .unwrap()
-            .to_owned()
-            .into_any()
-            .unbind(),
-        _ => py.NotImplemented(),
-    }
 }
 
 // ---- RILayer ---------------------------------------------------------------------------
@@ -394,7 +319,7 @@ impl RILayer {
     }
 
     fn to_dict<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
-        dataclass_to_dict(slf.as_any(), &LAYER_FIELDS)
+        dataclass_to_dict(slf.as_any(), &LAYER_FIELDS, &["layer_type"], &[])
     }
 
     #[classmethod]
@@ -558,7 +483,12 @@ impl RIContractMetadata {
     }
 
     fn to_dict<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
-        dataclass_to_dict(slf.as_any(), &META_FIELDS)
+        dataclass_to_dict(
+            slf.as_any(),
+            &META_FIELDS,
+            &["trigger_basis", "indexation_clause"],
+            &["inception_date", "expiration_date"],
+        )
     }
 
     #[classmethod]

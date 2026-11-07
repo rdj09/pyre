@@ -22,15 +22,20 @@ class RILayer:
     aggregate_attachment: float
     aggregate_limit: float
     subject_lines_of_business: list[str]
+    """Getter returns a copy; mutating it does not change the object. Assign a new value to change it."""
     subject_lob_exposure_amounts: list[float]
+    """Getter returns a copy; mutating it does not change the object. Assign a new value to change it."""
     full_subject_premium: float
     written_line: float
     signed_line: float
     number_of_reinstatements: int
     reinstatement_cost: dict[int, float]
+    """Getter returns a copy; mutating it does not change the object. Assign a new dict to change it."""
     cession: float
     inures_to_benefit_of: list[int]
+    """Getter returns a copy; mutating it does not change the object. Assign a new value to change it."""
     interlocking_classes: list[str]
+    """Getter returns a copy; mutating it does not change the object. Assign a new value to change it."""
     sum_insured: Optional[float]
     def __init__(
         self,
@@ -76,6 +81,7 @@ class RIContractMetadata:
     inception_date: date
     expiration_date: date
     fx_rates: dict[str, float]
+    """Getter returns a copy; mutating it does not change the object. Assign a new dict to change it."""
     def __init__(
         self,
         contract_id: str | int,
@@ -98,11 +104,81 @@ class RIContractMetadata:
 class RIContract:
     contract_meta_data: RIContractMetadata
     layers: list[RILayer]
+    """Getter returns a new list (the layers themselves are live); assign a new list to change membership."""
     def __init__(
         self, contract_meta_data: RIContractMetadata, layers: Iterable[RILayer]
     ) -> None: ...
     @property
     def layer_ids(self) -> list[int]: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+class ClaimDevelopmentHistory:
+    development_months: list[int]
+    """Getter returns a copy; mutating it does not change the object. Assign a new list to change it."""
+    cumulative_dev_paid: list[float]
+    """Getter returns a copy; mutating it does not change the object. Assign a new list to change it."""
+    cumulative_dev_incurred: list[float]
+    """Getter returns a copy; mutating it does not change the object. Assign a new list to change it."""
+    def __init__(
+        self,
+        development_months: Optional[list[int]] = None,
+        cumulative_dev_paid: Optional[list[float]] = None,
+        cumulative_dev_incurred: Optional[list[float]] = None,
+    ) -> None: ...
+    @property
+    def cumulative_reserved_amount(self) -> list[float]: ...
+    @property
+    def latest_paid(self) -> float: ...
+    @property
+    def latest_incurred(self) -> float: ...
+    @property
+    def latest_reserved_amount(self) -> float: ...
+    @property
+    def latest_development_month(self) -> int: ...
+    @staticmethod
+    def incremental_dev(cumulative_dev: Sequence[float]) -> list[float]: ...
+    @property
+    def incremental_dev_incurred(self) -> list[float]: ...
+    @property
+    def incremental_dev_paid(self) -> list[float]: ...
+    @property
+    def mean_payment_duration(self) -> Optional[float]: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+class ClaimsMetaData:
+    claim_id: str
+    currency: str
+    contract_limit: float
+    contract_deductible: float
+    claim_in_xs_of_deductible: bool
+    claim_year_basis: ClaimYearType
+    loss_date: date
+    policy_inception_date: date
+    report_date: date
+    line_of_business: Optional[str]
+    status: Optional[str]
+    def __init__(
+        self,
+        claim_id: str,
+        currency: str,
+        contract_limit: float = 0.0,
+        contract_deductible: float = 0.0,
+        claim_in_xs_of_deductible: bool = False,
+        claim_year_basis: ClaimYearType = ...,
+        loss_date: Optional[date] = None,
+        policy_inception_date: Optional[date] = None,
+        report_date: Optional[date] = None,
+        line_of_business: Optional[str] = None,
+        status: Optional[str] = "Open",
+    ) -> None: ...
+    @property
+    def modelling_year(self) -> int: ...
     def to_dict(self) -> dict[str, Any]: ...
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self: ...

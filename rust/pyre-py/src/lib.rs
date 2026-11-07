@@ -1,12 +1,15 @@
 //! Python bindings for pyRE, compiled as `pyre._core`.
 use pyo3::prelude::*;
 
+mod claims;
 pub mod convert;
+mod dataclass;
 mod treaty;
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     treaty::register(m)?;
+    claims::register(m)?;
     Ok(())
 }

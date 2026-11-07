@@ -49,7 +49,7 @@ pub fn name_to_enum(py: Python<'_>, enum_cls: &str, name: &str) -> PyResult<PyOb
 /// `id` is the second constructor argument (`None` when absent).
 pub fn pyre_exc(py: Python<'_>, cls: &str, message: &str, id: Option<&str>) -> PyErr {
     let build = || -> PyResult<PyErr> {
-        let exc_cls = cached_module(py, &EXCEPTIONS_MODULE, "pyre.exceptions")?
+        let exc_cls = cached_module(py, &EXCEPTIONS_MODULE, "pyre.exceptions.exceptions")?
             .getattr(cls)?
             .downcast_into::<PyType>()?;
         let inst = exc_cls.call1((message, id))?;

@@ -129,14 +129,8 @@ class TestClaimsMetaData(unittest.TestCase):
     def test_modelling_year_invalid_basis(self):
         class DummyYearType:
             pass
-        self.meta_data.claim_year_basis = DummyYearType()
-        with self.assertRaises(ClaimsException) as context:
-            _ = self.meta_data.modelling_year
-        # ClaimsException stores the id under the generic .identifier attribute
-        # (GeneralException's field) -- claim_id is only the constructor's
-        # keyword name, not an attribute on the raised instance.
-        self.assertEqual(context.exception.identifier, self.meta_data.claim_id)
-        self.assertEqual(context.exception.message, "Required date missing from data")
+        with self.assertRaises(TypeError):
+            self.meta_data.claim_year_basis = DummyYearType()
 
 class TestClaim(unittest.TestCase):
     def setUp(self):

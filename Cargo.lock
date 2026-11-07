@@ -261,6 +261,9 @@ dependencies = [
 [[package]]
 name = "pyre-core"
 version = "0.0.1"
+dependencies = [
+ "chrono",
+]
 
 [[package]]
 name = "pyre-py"
