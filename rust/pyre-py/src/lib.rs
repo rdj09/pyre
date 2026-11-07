@@ -6,6 +6,7 @@ mod container;
 pub mod convert;
 mod dataclass;
 mod exposures;
+mod kernels;
 mod treaty;
 
 #[pymodule]
@@ -14,5 +15,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     treaty::register(m)?;
     claims::register(m)?;
     exposures::register(m)?;
+    kernels::register(m)?;
     Ok(())
 }
