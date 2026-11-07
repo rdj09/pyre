@@ -1,11 +1,10 @@
 import dataclasses
 import json
-import math
-import random
 import statistics
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from ..._core import simulate_ceded_losses, tail_measure
 from ...enums import FrequencyDistribution, SeverityDistribution
 from ...treaty.contracts import RIContract
 from ..Experience.frequency_severity import FitResult
@@ -27,39 +26,6 @@ class SimulationResults:
     retrocession_benefits: Dict[int, float]
     retrocession_cost: Dict[int, float]
     profit_commission: Dict[int, float]
-
-
-def _sample_poisson(rng: random.Random, lam: float) -> int:
-    """Draw a single Poisson(lam) variate via Knuth's algorithm.
-
-    Stdlib's ``random`` module has no built-in Poisson sampler, so this
-    implements the standard inversion-by-simulation method: the number of
-    unit-rate exponential waiting times that fit into an interval of
-    length ``lam`` is Poisson(lam)-distributed. Multiplying successive
-    uniform(0,1) draws is equivalent (via their logs summing to the
-    exponential waiting times) to this and avoids computing logs directly.
-    """
-    l_bound = math.exp(-lam)
-    k = 0
-    p = 1.0
-    while True:
-        k += 1
-        p *= rng.random()
-        if p <= l_bound:
-            return k - 1
-
-
-def _sample_negative_binomial(rng: random.Random, r: float, p: float) -> int:
-    """Draw a single Negative Binomial(r, p) variate via the standard
-    Gamma-Poisson mixture: if ``lam ~ Gamma(r, (1-p)/p)`` and
-    ``N | lam ~ Poisson(lam)``, then marginally ``N ~ NegBin(r, p)``. This
-    is a standard probabilistic identity (see e.g. Klugman, Panjer &
-    Willmot, *Loss Models*, 4th ed., Ch. 6) and lets Negative Binomial
-    variates be drawn from stdlib's ``gammavariate`` plus the Poisson
-    sampler above, without a dedicated RNG primitive.
-    """
-    lam = rng.gammavariate(r, (1 - p) / p)
-    return _sample_poisson(rng, lam)
 
 
 class Simulation:
@@ -95,45 +61,33 @@ class Simulation:
         self.retrocession_contract = retrocession_contract
         self._ceded_losses: Dict[int, List[float]] = {}
 
-    def _sample_frequency(self, rng: random.Random) -> int:
-        distribution = self.frequency_fit.distribution
-        parameters = self.frequency_fit.parameters
-        if distribution == FrequencyDistribution.POISSON:
-            return _sample_poisson(rng, parameters["lambda"])
-        if distribution == FrequencyDistribution.NEGATIVE_BINOMIAL:
-            return _sample_negative_binomial(rng, parameters["r"], parameters["p"])
-        raise NotImplementedError(
-            f"Sampling for frequency distribution {distribution} has not been implemented yet"
-        )
-
-    def _sample_severity(self, rng: random.Random) -> float:
-        distribution = self.severity_fit.distribution
-        parameters = self.severity_fit.parameters
-        if distribution == SeverityDistribution.LOGNORMAL:
-            return rng.lognormvariate(parameters["mu"], parameters["sigma"])
-        if distribution == SeverityDistribution.PARETO:
-            return parameters["x_m"] * rng.paretovariate(parameters["alpha"])
-        raise NotImplementedError(
-            f"Sampling for severity distribution {distribution} has not been implemented yet"
-        )
-
     def run(self) -> None:
         """Run the Monte Carlo simulation, populating ``self._ceded_losses``
         (a per-layer list of simulated aggregate ceded loss, one entry per
         simulated year) for use by :meth:`loss_cost` and
-        :meth:`required_capital`.
+        :meth:`required_capital`. Sampling runs in Rust (``pyre._core``); the
+        seed selects a PCG64 stream, so seeded results differ from the
+        pre-Rust stdlib ``random`` stream. ``random_seed=None`` uses OS entropy.
         """
-        rng = random.Random(self.random_seed) if self.random_seed is not None else random
-        self._ceded_losses = {layer.layer_id: [] for layer in self.ri_contract.layers}
-        for _ in range(self.n_simulations):
-            claim_count = self._sample_frequency(rng)
-            severities = [self._sample_severity(rng) for _ in range(claim_count)]
-            sim_ceded_by_layer = {layer.layer_id: 0.0 for layer in self.ri_contract.layers}
-            for severity in severities:
-                for layer in self.ri_contract.layers:
-                    sim_ceded_by_layer[layer.layer_id] += layer.loss_to_layer_fn(severity)
-            for layer_id, total in sim_ceded_by_layer.items():
-                self._ceded_losses[layer_id].append(total)
+        freq = self.frequency_fit.distribution
+        if freq not in (FrequencyDistribution.POISSON, FrequencyDistribution.NEGATIVE_BINOMIAL):
+            raise NotImplementedError(
+                f"Sampling for frequency distribution {freq} has not been implemented yet"
+            )
+        sev = self.severity_fit.distribution
+        if sev not in (SeverityDistribution.LOGNORMAL, SeverityDistribution.PARETO):
+            raise NotImplementedError(
+                f"Sampling for severity distribution {sev} has not been implemented yet"
+            )
+        self._ceded_losses = simulate_ceded_losses(
+            freq.name,
+            self.frequency_fit.parameters,
+            sev.name,
+            self.severity_fit.parameters,
+            list(self.ri_contract.layers),
+            self.n_simulations,
+            self.random_seed,
+        )
 
     def loss_cost(self) -> Dict[int, float]:
         """Mean simulated aggregate ceded loss per layer, across all
@@ -169,15 +123,10 @@ class Simulation:
         """
         result: Dict[int, float] = {}
         for layer_id, losses in self._ceded_losses.items():
-            sorted_losses = sorted(losses)
-            n = len(sorted_losses)
-            idx = min(max(math.ceil(self.assumptions.capital_confidence_level * n) - 1, 0), n - 1)
-            var = sorted_losses[idx]
-            if self.assumptions.use_tvar:
-                tail_measure = statistics.mean([x for x in sorted_losses if x >= var])
-            else:
-                tail_measure = var
-            result[layer_id] = max(tail_measure - statistics.mean(losses), 0.0)
+            tail = tail_measure(
+                losses, self.assumptions.capital_confidence_level, self.assumptions.use_tvar
+            )
+            result[layer_id] = max(tail - statistics.mean(losses), 0.0)
         return result
 
     def investment_return(self) -> Dict[int, float]:
@@ -246,7 +195,7 @@ class Simulation:
             retro_layer = retro_layers_by_id.get(layer_id)
             if retro_layer is None:
                 continue
-            recoveries = [retro_layer.loss_to_layer_fn(amount) for amount in yearly_ceded]
+            recoveries = retro_layer.loss_to_layer_many(yearly_ceded)
             result[layer_id] = statistics.mean(recoveries)
         return result
 

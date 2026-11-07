@@ -4,7 +4,9 @@
 pub mod claims;
 pub mod curve_fitting;
 pub mod exposures;
+pub mod simulation;
 pub mod treaty;
+pub mod trending;
 pub mod triangle;
 
 use std::fmt;

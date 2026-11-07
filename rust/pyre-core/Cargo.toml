@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 chrono = "0.4"
 indexmap = "2"
+rand = "0.9"
+rand_pcg = "0.9"
+rand_distr = "0.5"

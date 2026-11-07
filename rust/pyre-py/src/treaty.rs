@@ -197,7 +197,7 @@ pub struct RILayer {
 }
 
 impl RILayer {
-    fn spec(&self) -> LayerSpec {
+    pub(crate) fn spec(&self) -> LayerSpec {
         LayerSpec {
             layer_id: self.layer_id,
             layer_type: self.layer_type,

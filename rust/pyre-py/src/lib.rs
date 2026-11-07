@@ -8,6 +8,7 @@ mod dataclass;
 mod exposures;
 mod kernels;
 mod treaty;
+mod trending;
 mod triangle;
 
 #[pymodule]
@@ -18,5 +19,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     exposures::register(m)?;
     kernels::register(m)?;
     triangle::register(m)?;
+    trending::register(m)?;
     Ok(())
 }

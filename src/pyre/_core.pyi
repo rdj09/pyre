@@ -403,3 +403,45 @@ class IBNERPatternExtractor:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self: ...
     def __reduce__(self) -> tuple[Any, ...]: ...
+
+class Trending:
+    """Trends claims and exposures to a base year. Each factor is a cumulative index relative to
+    ``base_year``. ``trend_factors`` is accepted and ignored. Dict getters return copies; assign
+    a new dict to change them."""
+
+    exposure_trend_factors: dict[int, float]
+    claim_trend_factors: Optional[dict[int, float]]
+    base_year: Optional[int]
+    def __init__(
+        self,
+        exposure_trend_factors: dict[int, float],
+        claim_trend_factors: Optional[dict[int, float]] = None,
+        trend_factors: Optional[dict[int, float]] = None,
+        base_year: Optional[int] = None,
+    ) -> None: ...
+    def _validate_inputs(self) -> None: ...
+    def calculate_trend_factor(self, origin_year: int, for_claims: bool = False) -> float: ...
+    def trend_exposures(self, exposures: Exposures) -> Exposures: ...
+    def trend_claims(self, claims: Claims) -> Claims: ...
+    def get_trend_factors(self) -> dict[str, Any]: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+def simulate_ceded_losses(
+    freq: str,
+    freq_params: dict[str, float],
+    sev: str,
+    sev_params: dict[str, float],
+    layers: Sequence[RILayer],
+    n_simulations: int,
+    seed: Optional[int] = None,
+) -> dict[int, list[float]]:
+    """Simulated yearly aggregate ceded loss per layer (keyed by layer_id).
+
+    ``freq`` is ``"POISSON"`` or ``"NEGATIVE_BINOMIAL"``; ``sev`` is ``"LOGNORMAL"`` or
+    ``"PARETO"``. PCG64 seeded from ``seed`` (negative seeds wrap to u64); ``None`` uses OS
+    entropy. Releases the GIL while sampling."""
+
+def tail_measure(losses: Sequence[float], confidence: float, use_tvar: bool) -> float: ...
