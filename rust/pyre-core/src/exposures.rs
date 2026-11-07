@@ -65,21 +65,6 @@ pub fn check_values(attachment: f64, limit: f64) -> Result<(), ExposureError> {
     Ok(())
 }
 
-/// Plain-data view of one exposure for kernels that run without the GIL.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExposureData {
-    pub exposure_id: String,
-    pub currency: String,
-    pub modelling_year: i32,
-    pub period_start: NaiveDate,
-    pub period_end: NaiveDate,
-    pub aggregate: bool,
-    pub exposure_type: Option<ExposureBasis>,
-    pub exposure_value: f64,
-    pub attachment_point: f64,
-    pub limit: f64,
-}
-
 /// Earned fraction of an exposure at `analysis`; matches the pre-rewrite Python
 /// float-for-float. A zero-day term earns nothing; `aggregate` uses the parallelogram
 /// method (see `parallelogram_earned_pct`), otherwise earning is linear and clamped.
