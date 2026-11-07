@@ -304,7 +304,8 @@ impl RILayer {
     /// copy its spec, so no `PyRef` is held while the GIL is released.
     fn loss_to_layer_many(slf: &Bound<'_, Self>, amounts: Vec<f64>) -> PyResult<Vec<f64>> {
         let spec = slf.borrow().spec();
-        slf.py().allow_threads(|| {
+        let py = slf.py();
+        py.allow_threads(|| {
             amounts
                 .iter()
                 .map(|&a| spec.loss(a))
