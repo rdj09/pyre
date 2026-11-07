@@ -1,0 +1,2423 @@
+{
+ "claims_histories": {
+  "demo": {
+   "claims": [
+    {
+     "capped": {
+      "cumulative_dev_incurred": [
+       120000.0,
+       250000.0
+      ],
+      "cumulative_dev_paid": [
+       50000.0,
+       90000.0
+      ],
+      "cumulative_reserved_amount": [
+       70000.0,
+       160000.0
+      ],
+      "development_months": [
+       12,
+       24
+      ],
+      "incremental_dev_incurred": [
+       120000.0,
+       130000.0
+      ],
+      "incremental_dev_paid": [
+       50000.0,
+       40000.0
+      ],
+      "latest_development_month": 24,
+      "latest_incurred": 250000.0,
+      "latest_paid": 90000.0,
+      "latest_reserved_amount": 160000.0,
+      "mean_payment_duration": 17.333333333333332
+     },
+     "claim_id": "CLM001",
+     "modelling_year": 2022,
+     "uncapped": {
+      "cumulative_dev_incurred": [
+       120000.0,
+       250000.0
+      ],
+      "cumulative_dev_paid": [
+       50000.0,
+       90000.0
+      ],
+      "cumulative_reserved_amount": [
+       70000.0,
+       160000.0
+      ],
+      "development_months": [
+       12,
+       24
+      ],
+      "incremental_dev_incurred": [
+       120000.0,
+       130000.0
+      ],
+      "incremental_dev_paid": [
+       50000.0,
+       40000.0
+      ],
+      "latest_development_month": 24,
+      "latest_incurred": 250000.0,
+      "latest_paid": 90000.0,
+      "latest_reserved_amount": 160000.0,
+      "mean_payment_duration": 17.333333333333332
+     }
+    },
+    {
+     "capped": {
+      "cumulative_dev_incurred": [
+       60000.0
+      ],
+      "cumulative_dev_paid": [
+       20000.0
+      ],
+      "cumulative_reserved_amount": [
+       40000.0
+      ],
+      "development_months": [
+       12
+      ],
+      "incremental_dev_incurred": [
+       60000.0
+      ],
+      "incremental_dev_paid": [
+       20000.0
+      ],
+      "latest_development_month": 12,
+      "latest_incurred": 60000.0,
+      "latest_paid": 20000.0,
+      "latest_reserved_amount": 40000.0,
+      "mean_payment_duration": 12.0
+     },
+     "claim_id": "CLM002",
+     "modelling_year": 2022,
+     "uncapped": {
+      "cumulative_dev_incurred": [
+       60000.0
+      ],
+      "cumulative_dev_paid": [
+       20000.0
+      ],
+      "cumulative_reserved_amount": [
+       40000.0
+      ],
+      "development_months": [
+       12
+      ],
+      "incremental_dev_incurred": [
+       60000.0
+      ],
+      "incremental_dev_paid": [
+       20000.0
+      ],
+      "latest_development_month": 12,
+      "latest_incurred": 60000.0,
+      "latest_paid": 20000.0,
+      "latest_reserved_amount": 40000.0,
+      "mean_payment_duration": 12.0
+     }
+    },
+    {
+     "capped": {
+      "cumulative_dev_incurred": [
+       350000.0
+      ],
+      "cumulative_dev_paid": [
+       150000.0
+      ],
+      "cumulative_reserved_amount": [
+       200000.0
+      ],
+      "development_months": [
+       12
+      ],
+      "incremental_dev_incurred": [
+       350000.0
+      ],
+      "incremental_dev_paid": [
+       150000.0
+      ],
+      "latest_development_month": 12,
+      "latest_incurred": 350000.0,
+      "latest_paid": 150000.0,
+      "latest_reserved_amount": 200000.0,
+      "mean_payment_duration": 12.0
+     },
+     "claim_id": "CLM003",
+     "modelling_year": 2023,
+     "uncapped": {
+      "cumulative_dev_incurred": [
+       350000.0
+      ],
+      "cumulative_dev_paid": [
+       150000.0
+      ],
+      "cumulative_reserved_amount": [
+       200000.0
+      ],
+      "development_months": [
+       12
+      ],
+      "incremental_dev_incurred": [
+       350000.0
+      ],
+      "incremental_dev_paid": [
+       150000.0
+      ],
+      "latest_development_month": 12,
+      "latest_incurred": 350000.0,
+      "latest_paid": 150000.0,
+      "latest_reserved_amount": 200000.0,
+      "mean_payment_duration": 12.0
+     }
+    }
+   ],
+   "currencies": [
+    "USD"
+   ],
+   "development_periods": [
+    [
+     12
+    ],
+    [
+     12,
+     24
+    ]
+   ],
+   "len": 3,
+   "modelling_years": [
+    2022,
+    2023
+   ]
+  },
+  "empty_history": {
+   "error": "IndexError",
+   "message": "list index out of range"
+  },
+  "empty_history_latest": [
+   0.0,
+   0.0,
+   0.0,
+   0,
+   null
+  ],
+  "incremental_dev": [
+   1.0,
+   2.0,
+   3.0
+  ],
+  "mismatched_lengths": {
+   "error": "ValueError",
+   "message": "All development lists (months, paid, incurred) must have the same length."
+  },
+  "synthetic": {
+   "claims": [
+    {
+     "capped": {
+      "cumulative_dev_incurred": [
+       10000.0,
+       80000.0,
+       100000.0
+      ],
+      "cumulative_dev_paid": [
+       0.0,
+       50000.0,
+       100000.0
+      ],
+      "cumulative_reserved_amount": [
+       10000.0,
+       30000.0,
+       0.0
+      ],
+      "development_months": [
+       12,
+       24,
+       36
+      ],
+      "incremental_dev_incurred": [
+       10000.0,
+       70000.0,
+       20000.0
+      ],
+      "incremental_dev_paid": [
+       0.0,
+       50000.0,
+       50000.0
+      ],
+      "latest_development_month": 36,
+      "latest_incurred": 100000.0,
+      "latest_paid": 100000.0,
+      "latest_reserved_amount": 0.0,
+      "mean_payment_duration": 30.0
+     },
+     "claim_id": "S1",
+     "modelling_year": 2021,
+     "uncapped": {
+      "cumulative_dev_incurred": [
+       10000.0,
+       80000.0,
+       190000.0
+      ],
+      "cumulative_dev_paid": [
+       0.0,
+       50000.0,
+       140000.0
+      ],
+      "cumulative_reserved_amount": [
+       10000.0,
+       30000.0,
+       50000.0
+      ],
+      "development_months": [
+       12,
+       24,
+       36
+      ],
+      "incremental_dev_incurred": [
+       10000.0,
+       70000.0,
+       110000.0
+      ],
+      "incremental_dev_paid": [
+       0.0,
+       50000.0,
+       90000.0
+      ],
+      "latest_development_month": 36,
+      "latest_incurred": 190000.0,
+      "latest_paid": 140000.0,
+      "latest_reserved_amount": 50000.0,
+      "mean_payment_duration": 31.714285714285715
+     }
+    },
+    {
+     "capped": {
+      "cumulative_dev_incurred": [
+       30000.0,
+       100000.0
+      ],
+      "cumulative_dev_paid": [
+       0.0,
+       0.0
+      ],
+      "cumulative_reserved_amount": [
+       30000.0,
+       100000.0
+      ],
+      "development_months": [
+       12,
+       24
+      ],
+      "incremental_dev_incurred": [
+       30000.0,
+       70000.0
+      ],
+      "incremental_dev_paid": [
+       0.0,
+       0.0
+      ],
+      "latest_development_month": 24,
+      "latest_incurred": 100000.0,
+      "latest_paid": 0.0,
+      "latest_reserved_amount": 100000.0,
+      "mean_payment_duration": null
+     },
+     "claim_id": "S2",
+     "modelling_year": 2020,
+     "uncapped": {
+      "cumulative_dev_incurred": [
+       30000.0,
+       120000.0
+      ],
+      "cumulative_dev_paid": [
+       0.0,
+       0.0
+      ],
+      "cumulative_reserved_amount": [
+       30000.0,
+       120000.0
+      ],
+      "development_months": [
+       12,
+       24
+      ],
+      "incremental_dev_incurred": [
+       30000.0,
+       90000.0
+      ],
+      "incremental_dev_paid": [
+       0.0,
+       0.0
+      ],
+      "latest_development_month": 24,
+      "latest_incurred": 120000.0,
+      "latest_paid": 0.0,
+      "latest_reserved_amount": 120000.0,
+      "mean_payment_duration": null
+     }
+    },
+    {
+     "capped": {
+      "cumulative_dev_incurred": [
+       45000.0
+      ],
+      "cumulative_dev_paid": [
+       40000.0
+      ],
+      "cumulative_reserved_amount": [
+       5000.0
+      ],
+      "development_months": [
+       12
+      ],
+      "incremental_dev_incurred": [
+       45000.0
+      ],
+      "incremental_dev_paid": [
+       40000.0
+      ],
+      "latest_development_month": 12,
+      "latest_incurred": 45000.0,
+      "latest_paid": 40000.0,
+      "latest_reserved_amount": 5000.0,
+      "mean_payment_duration": 12.0
+     },
+     "claim_id": "S3",
+     "modelling_year": 2021,
+     "uncapped": {
+      "cumulative_dev_incurred": [
+       45000.0
+      ],
+      "cumulative_dev_paid": [
+       40000.0
+      ],
+      "cumulative_reserved_amount": [
+       5000.0
+      ],
+      "development_months": [
+       12
+      ],
+      "incremental_dev_incurred": [
+       45000.0
+      ],
+      "incremental_dev_paid": [
+       40000.0
+      ],
+      "latest_development_month": 12,
+      "latest_incurred": 45000.0,
+      "latest_paid": 40000.0,
+      "latest_reserved_amount": 5000.0,
+      "mean_payment_duration": 12.0
+     }
+    }
+   ],
+   "currencies": [
+    "USD"
+   ],
+   "development_periods": [
+    [
+     12
+    ],
+    [
+     12,
+     24
+    ],
+    [
+     12,
+     24,
+     36
+    ]
+   ],
+   "len": 3,
+   "modelling_years": [
+    2020,
+    2021
+   ]
+  }
+ },
+ "credibility": {
+  "bayesian": [
+   0.7272727272727273,
+   0.0
+  ],
+  "buhlmann": [
+   0.8333333333333334,
+   0.0,
+   0.0
+  ],
+  "buhlmann_straub": [
+   0.9933774834437086,
+   0.0,
+   0.0
+  ],
+  "data_variance": {
+   "population": 1847.2222222222224,
+   "process": 1847.2222222222224,
+   "sample": 2216.666666666667
+  },
+  "data_variance_invalid": {
+   "error": "ValueError",
+   "message": "Invalid variance calculation method: bogus"
+  },
+  "greatest_accuracy": [
+   0.8560294436025113,
+   0.8570875956331127,
+   0.0
+  ],
+  "limited_fluctuation": [
+   0.0,
+   0.09613607115671603,
+   0.7071067811865476,
+   1.0,
+   1.0,
+   0.4472135954999579
+  ],
+  "process_variance": [
+   3.8095238095238098,
+   0.0
+  ],
+  "sample_variance": [
+   2216.666666666667,
+   0.0,
+   0.0
+  ],
+  "variance_of_hypothetical_means": [
+   35.73809523809523,
+   0.0
+  ]
+ },
+ "curve_fitting": {
+  "assess_error_assumptions": {
+   "mean_residual": 0.15848116313861285,
+   "proportion_outside_range": 0.0,
+   "proportion_positive": 0.4,
+   "std_residual": 0.7582108683804475
+  },
+  "exponential_fit": [
+   0.7021983880113927,
+   -0.7207859871432472
+  ],
+  "exponential_fit_bad_factor": {
+   "error": "ValueError",
+   "message": "math domain error"
+  },
+  "inverse_power_fit": [
+   6.777881680055974,
+   -2.563987968587909,
+   1.0
+  ],
+  "linear_regression": [
+   1.9700000000000002,
+   0.08999999999999986
+  ],
+  "linear_regression_degenerate": {
+   "error": "ZeroDivisionError",
+   "message": "float division by zero"
+  },
+  "power_fit": [
+   3.9622625362409494,
+   0.5257967013867703
+  ],
+  "r_squared": 0.9909838127987923,
+  "residuals_standardised": [
+   1.3206763594884345,
+   -0.5282705437953762,
+   0.7924058156930642,
+   -0.5282705437953703,
+   -0.2641352718976881
+  ],
+  "residuals_standardised_saturated": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "weibull_fit": [
+   0.6799208467548568,
+   0.8614906466307065
+  ]
+ },
+ "exposure_curves": {
+  "mbbefd": {
+   "CAPTIVE_BI": [
+    -2.328759228477035e-16,
+    0.2793032788454333,
+    0.48032512427314117,
+    0.6923717109484965,
+    0.9437795141282939,
+    1.0
+   ],
+   "CAPTIVE_BI_PD": [
+    -4.762764241936655e-16,
+    0.4653525596077748,
+    0.652442236110018,
+    0.8123756969752226,
+    0.968815546007728,
+    1.0
+   ],
+   "CAPTIVE_PD": [
+    9.871964137711585e-15,
+    0.5247100677813102,
+    0.7025489362063984,
+    0.845734938457449,
+    0.9755441233477221,
+    1.0
+   ],
+   "COMMERCIAL_LINES_MEDIUM": [
+    3.293034395074614e-16,
+    0.4055595039775096,
+    0.6001789360154659,
+    0.7768809053735001,
+    0.961521704582592,
+    1.0
+   ],
+   "COMMERCIAL_LINES_SMALL": [
+    -1.571070317865788e-16,
+    0.26666041925501494,
+    0.46723325573071794,
+    0.6827917342169216,
+    0.9417361253107476,
+    1.0
+   ],
+   "INDUSTRIAL_LARGE_COMMERCIAL": [
+    1.8057323902462795e-14,
+    0.5536888723297356,
+    0.726483329728033,
+    0.8614162429477683,
+    0.9786467105458465,
+    1.0
+   ],
+   "LLOYDS_INDUSTRY": [
+    -1.574498107650229e-15,
+    0.6849368520486591,
+    0.8308638602413055,
+    0.927062059134251,
+    0.9908680577309373,
+    1.0
+   ],
+   "PERSONAL_LINES": [
+    -8.373775170020038e-17,
+    0.2092973277827011,
+    0.40382023127744626,
+    0.6349367746669915,
+    0.9314005946611862,
+    1.0
+   ],
+   "c=3.5": [
+    -3.3053728530612522e-15,
+    0.48030300554061994,
+    0.6652110623714039,
+    0.82094049447513,
+    0.9705568670401572,
+    1.0
+   ]
+  },
+  "mixed_exponential": {
+   "three_exp_with_zero_mu": [
+    0.0,
+    0.060868373240999474,
+    0.11639760851804778,
+    0.1823826328072028,
+    0.26741693853673165,
+    0.2860793341759318
+   ],
+   "two_exp": [
+    0.0,
+    0.08410756437600331,
+    0.16897255223879704,
+    0.25606901043444896,
+    0.34147950424233414,
+    0.3580189838554616
+   ]
+  },
+  "riebesell": {
+   "limit": [
+    1.0,
+    0.8,
+    1.0,
+    1.25,
+    1.4242910214581148
+   ],
+   "no_limit": [
+    0.0,
+    0.8,
+    1.0,
+    1.25
+   ]
+  }
+ },
+ "exposure_model": {
+  "duplicate_ids": {
+   "error": "ValueError",
+   "message": "duplicate exposure_id 'EXP001' in exposures collection"
+  },
+  "ilf_adjusted_rate": 2.0,
+  "ilf_missing": {
+   "error": "ValueError",
+   "message": "calculate_ilf_adjusted_rate requires an ilf_function to be supplied to ExposureModel.__init__"
+  },
+  "mbbefd": {
+   "EXP001": {
+    "1": 0.37132140139599057,
+    "2": 0.2231190946265
+   },
+   "EXP002": {
+    "1": 0.5439072819948294,
+    "2": 0.2516223211527883
+   }
+  },
+  "mbbefd_enum": {
+   "EXP001": {
+    "1": 0.41306843210306304,
+    "2": 0.30762828905150347
+   },
+   "EXP002": {
+    "1": 0.5402309479287848,
+    "2": 0.27756407072571965
+   }
+  },
+  "mixed_exponential": {
+   "EXP001": {
+    "1": 0.48031376494792083,
+    "2": 0.2847613618784293
+   },
+   "EXP002": {
+    "1": 0.5524958855392678,
+    "2": 0.23407088283853789
+   }
+  },
+  "riebesell": {
+   "EXP001": {
+    "1": 0.3234901251097756,
+    "2": 0.19999999999999996
+   },
+   "EXP002": {
+    "1": 0.5509099963493485,
+    "2": 0.24570485074112938
+   }
+  }
+ },
+ "exposures_values": {
+  "aggregate": {
+   "values": [
+    {
+     "date": "2020-06-30",
+     "earned": 0.0,
+     "written": 1000000.0
+    },
+    {
+     "date": "2021-12-31",
+     "earned": 0.0,
+     "written": 1000000.0
+    },
+    {
+     "date": "2030-01-01",
+     "earned": 1000000.0,
+     "written": 1000000.0
+    }
+   ]
+  },
+  "container": {
+   "currencies": [
+    "USD"
+   ],
+   "exposure_ids": [
+    "EXP2022",
+    "EXP2023"
+   ],
+   "modelling_years": [
+    2022,
+    2023
+   ]
+  },
+  "demo": {
+   "EXP2022": {
+    "modelling_year": 2022,
+    "term_days": 364,
+    "values": [
+     {
+      "date": "2020-06-30",
+      "earned": 0.0,
+      "written": 1000000.0
+     },
+     {
+      "date": "2021-12-31",
+      "earned": 0.0,
+      "written": 1000000.0
+     },
+     {
+      "date": "2030-01-01",
+      "earned": 1000000.0,
+      "written": 1000000.0
+     }
+    ]
+   },
+   "EXP2023": {
+    "modelling_year": 2023,
+    "term_days": 364,
+    "values": [
+     {
+      "date": "2020-06-30",
+      "earned": 0.0,
+      "written": 1200000.0
+     },
+     {
+      "date": "2021-12-31",
+      "earned": 0.0,
+      "written": 1200000.0
+     },
+     {
+      "date": "2030-01-01",
+      "earned": 1200000.0,
+      "written": 1200000.0
+     }
+    ]
+   }
+  },
+  "written_basis": {
+   "values": [
+    {
+     "date": "2020-06-30",
+     "earned": 0.0,
+     "written": 500000.0
+    },
+    {
+     "date": "2021-12-31",
+     "earned": 0.0,
+     "written": 500000.0
+    },
+    {
+     "date": "2030-01-01",
+     "earned": 500000.0,
+     "written": 500000.0
+    }
+   ]
+  }
+ },
+ "fits": {
+  "fit_methods": {
+   "freq": [
+    {
+     "aic": 45.843703530084355,
+     "distribution": "POISSON",
+     "log_likelihood": -21.921851765042177,
+     "parameters": {
+      "lambda": 5.25
+     }
+    },
+    {
+     "aic": 44.66776975655294,
+     "distribution": "NEGATIVE_BINOMIAL",
+     "log_likelihood": -20.33388487827647,
+     "parameters": {
+      "p": 0.45901639344262296,
+      "r": 4.454545454545456
+     }
+    }
+   ]
+  },
+  "lognormal": {
+   "aic": 222.63755823441943,
+   "log_likelihood": -109.31877911720971,
+   "parameters": {
+    "mu": 12.336379279644612,
+    "sigma": 0.8844070793484033
+   }
+  },
+  "negative_binomial": {
+   "aic": 44.66776975655294,
+   "log_likelihood": -20.33388487827647,
+   "parameters": {
+    "p": 0.45901639344262296,
+    "r": 4.454545454545456
+   }
+  },
+  "negative_binomial_underdispersed": {
+   "error": "ValueError",
+   "message": "Negative Binomial method-of-moments fit requires overdispersed data (sample variance 0.25 must exceed sample mean 4.5)"
+  },
+  "pareto": {
+   "aic": 220.3893917601232,
+   "log_likelihood": -108.1946958800616,
+   "parameters": {
+    "alpha": 0.7238846762176407,
+    "x_m": 50000.0
+   }
+  },
+  "poisson": {
+   "aic": 45.843703530084355,
+   "log_likelihood": -21.921851765042177,
+   "parameters": {
+    "lambda": 5.25
+   }
+  },
+  "severity_fit_on_demo": [
+   {
+    "aic": 85.94634259130497,
+    "distribution": "LOGNORMAL",
+    "log_likelihood": -40.973171295652485,
+    "parameters": {
+     "mu": 12.33540601744545,
+     "sigma": 0.5537800262070861
+    }
+   },
+   {
+    "aic": 83.97594724038069,
+    "distribution": "PARETO",
+    "log_likelihood": -39.987973620190346,
+    "parameters": {
+     "alpha": 0.8934530354635327,
+     "x_m": 66000.0
+    }
+   }
+  ]
+ },
+ "ibner": {
+  "D": {
+   "2020": {
+    "12": 1.0,
+    "24": 1.5,
+    "36": 1.1666666666666667
+   },
+   "2021": {
+    "12": 1.0,
+    "24": 1.5
+   },
+   "2022": {
+    "12": 1.0
+   }
+  },
+  "N": {
+   "2020": {
+    "12": 100,
+    "24": 150,
+    "36": 175
+   },
+   "2021": {
+    "12": 120,
+    "24": 180,
+    "36": null
+   },
+   "2022": {
+    "12": 110,
+    "24": null,
+    "36": null
+   }
+  },
+  "pattern": {
+   "2020": 1.0,
+   "2021": 1.1666666666666667,
+   "2022": 1.75
+  }
+ },
+ "ilf": {
+  "pareto": {
+   "alpha=1.5": [
+    [
+     1.0,
+     1.0021492299590706,
+     1.0026585066209721,
+     1.003018620198208,
+     1.0033381603663545
+    ],
+    [
+     0.9978553793239373,
+     1.0,
+     1.0005081844566426,
+     1.0008675257268553,
+     1.00118638060255
+    ],
+    [
+     0.9973485422968869,
+     0.9994920736636266,
+     1.0,
+     1.0003591587513176,
+     1.0006778516722237
+    ],
+    [
+     0.9969904644466006,
+     0.9991332262216968,
+     0.999640970197378,
+     1.0,
+     1.0003185785006494
+    ],
+    [
+     0.9966729458738661,
+     0.9988150252285334,
+     0.9993226074994156,
+     0.9996815229592887,
+     1.0
+    ]
+   ],
+   "alpha=2.5": [
+    [
+     1.0,
+     1.000000113815071,
+     1.0000001210424956,
+     1.0000001235977882,
+     1.0000001246417751
+    ],
+    [
+     0.9999998861849422,
+     1.0,
+     1.0000000072274238,
+     1.0000000097827162,
+     1.000000010826703
+    ],
+    [
+     0.9999998789575192,
+     0.9999999927725762,
+     1.0,
+     1.0000000025552924,
+     1.0000000035992793
+    ],
+    [
+     0.999999876402227,
+     0.9999999902172838,
+     0.9999999974447076,
+     1.0,
+     1.000000001043987
+    ],
+    [
+     0.9999998753582404,
+     0.999999989173297,
+     0.9999999964007208,
+     0.9999999989560132,
+     1.0
+    ]
+   ]
+  },
+  "pareto_zero_limit": {
+   "error": "ZeroDivisionError",
+   "message": "float division by zero"
+  },
+  "power": {
+   "p=0.3": [
+    0.5011872336272724,
+    0.8122523963562356,
+    1.0,
+    1.2311444133449163,
+    1.6206565966927624,
+    0.0
+   ],
+   "p=0.7": [
+    0.199526231496888,
+    0.6155722066724582,
+    1.0,
+    1.624504792712471,
+    3.0851693136000478,
+    0.0
+   ]
+  }
+ },
+ "layer_functions_grid": {
+  "claim_year_basis": "ACCIDENT_YEAR",
+  "layer_ids": [
+   1,
+   2,
+   3,
+   4
+  ],
+  "loss_to_layer_fn": {
+   "Franchise 500k/2m": [
+    0.0,
+    0.0,
+    1000000.0,
+    1500000.0,
+    2000000.0,
+    2000000.0
+   ],
+   "QS 50%": [
+    0.0,
+    500000.0,
+    1000000.0,
+    1500000.0,
+    3000000.0,
+    10000000.0
+   ],
+   "Surplus": [
+    0.0,
+    300000.0,
+    600000.0,
+    900000.0,
+    1800000.0,
+    6000000.0
+   ],
+   "XoL 1m xs 1m": [
+    0,
+    0,
+    0.0,
+    500000.0,
+    1000000.0,
+    1000000.0
+   ]
+  },
+  "module_functions": {
+   "franchise": [
+    0.0,
+    0.0,
+    1000000.0,
+    1500000.0,
+    2000000.0,
+    2000000.0
+   ],
+   "qs": [
+    0.0,
+    250000.0,
+    500000.0,
+    750000.0,
+    1500000.0,
+    5000000.0
+   ],
+   "surplus": [
+    0.0,
+    300000.0,
+    600000.0,
+    900000.0,
+    1800000.0,
+    6000000.0
+   ],
+   "surplus_zero_si": 0.0,
+   "xol": [
+    0,
+    0,
+    0.0,
+    500000.0,
+    1000000.0,
+    1000000.0
+   ]
+  },
+  "premiums": {
+   "signed_line_premium": 400000.0,
+   "written_line_premium": 800000.0
+  },
+  "surplus_missing_sum_insured": {
+   "error": "ValueError",
+   "message": "SURPLUS_SHARE layer 4 requires sum_insured to be set"
+  }
+ },
+ "pricing": {
+  "by_layer_year": [
+   {
+    "ceded_incurred": 0.0,
+    "ceded_paid": 0.0,
+    "claim_count": 2,
+    "earned_premium": 1000000.0,
+    "layer_id": 1,
+    "layer_name": "XoL 1m xs 1m",
+    "loss_ratio": 0.0,
+    "modelling_year": 2022
+   },
+   {
+    "ceded_incurred": 0.0,
+    "ceded_paid": 0.0,
+    "claim_count": 1,
+    "earned_premium": 1200000.0,
+    "layer_id": 1,
+    "layer_name": "XoL 1m xs 1m",
+    "loss_ratio": 0.0,
+    "modelling_year": 2023
+   },
+   {
+    "ceded_incurred": 310000.0,
+    "ceded_paid": 110000.0,
+    "claim_count": 2,
+    "earned_premium": 1000000.0,
+    "layer_id": 2,
+    "layer_name": "QS 50%",
+    "loss_ratio": 0.31,
+    "modelling_year": 2022
+   },
+   {
+    "ceded_incurred": 350000.0,
+    "ceded_paid": 150000.0,
+    "claim_count": 1,
+    "earned_premium": 1200000.0,
+    "layer_id": 2,
+    "layer_name": "QS 50%",
+    "loss_ratio": 0.2916666666666667,
+    "modelling_year": 2023
+   },
+   {
+    "ceded_incurred": 0.0,
+    "ceded_paid": 0.0,
+    "claim_count": 2,
+    "earned_premium": 1000000.0,
+    "layer_id": 3,
+    "layer_name": "Franchise 500k/2m",
+    "loss_ratio": 0.0,
+    "modelling_year": 2022
+   },
+   {
+    "ceded_incurred": 0.0,
+    "ceded_paid": 0.0,
+    "claim_count": 1,
+    "earned_premium": 1200000.0,
+    "layer_id": 3,
+    "layer_name": "Franchise 500k/2m",
+    "loss_ratio": 0.0,
+    "modelling_year": 2023
+   },
+   {
+    "ceded_incurred": 186000.0,
+    "ceded_paid": 66000.0,
+    "claim_count": 2,
+    "earned_premium": 1000000.0,
+    "layer_id": 4,
+    "layer_name": "Surplus",
+    "loss_ratio": 0.186,
+    "modelling_year": 2022
+   },
+   {
+    "ceded_incurred": 210000.0,
+    "ceded_paid": 90000.0,
+    "claim_count": 1,
+    "earned_premium": 1200000.0,
+    "layer_id": 4,
+    "layer_name": "Surplus",
+    "loss_ratio": 0.175,
+    "modelling_year": 2023
+   }
+  ],
+  "exposures_by_year": [
+   {
+    "earned": 1000000.0,
+    "modelling_year": 2022,
+    "written": 1000000.0
+   },
+   {
+    "earned": 1200000.0,
+    "modelling_year": 2023,
+    "written": 1200000.0
+   }
+  ]
+ },
+ "subject_contract_claims": {
+  "default_trend": {
+   "aggregate_exposures": {
+    "2022": {
+     "earned": 1000000.0,
+     "written": 1000000.0
+    },
+    "2023": {
+     "earned": 1200000.0,
+     "written": 1200000.0
+    }
+   },
+   "aggregate_subject_contract_claims": {
+    "1": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 1
+     }
+    },
+    "2": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 310000.0,
+      "latest_paid": 110000.0,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 350000.0,
+      "latest_paid": 150000.0,
+      "total_count": 1
+     }
+    },
+    "3": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 1
+     }
+    },
+    "4": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 186000.0,
+      "latest_paid": 66000.0,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 210000.0,
+      "latest_paid": 90000.0,
+      "total_count": 1
+     }
+    }
+   }
+  },
+  "explicit_trend": {
+   "aggregate_exposures": {
+    "2022": {
+     "earned": 907029.4784580498,
+     "written": 907029.4784580498
+    },
+    "2023": {
+     "earned": 1142857.1428571427,
+     "written": 1142857.1428571427
+    }
+   },
+   "aggregate_subject_contract_claims": {
+    "1": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 1
+     }
+    },
+    "2": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 292204.73183146387,
+      "latest_paid": 103685.55000471298,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 339805.82524271845,
+      "latest_paid": 145631.06796116504,
+      "total_count": 1
+     }
+    },
+    "3": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 0.0,
+      "latest_paid": 0.0,
+      "total_count": 1
+     }
+    },
+    "4": {
+     "2022": {
+      "claim_counts": {
+       "Open": 2
+      },
+      "latest_incurred": 175322.83909887832,
+      "latest_paid": 62211.33000282778,
+      "total_count": 2
+     },
+     "2023": {
+      "claim_counts": {
+       "Open": 1
+      },
+      "latest_incurred": 203883.49514563105,
+      "latest_paid": 87378.64077669902,
+      "total_count": 1
+     }
+    }
+   }
+  }
+ },
+ "trending": {
+  "calculate_trend_factor": {
+   "2020": 1.2155062500000002,
+   "2022": 1.1025,
+   "2023": 1.05,
+   "2024": 1.0
+  },
+  "factors": {
+   "2018": 1.3400956406250004,
+   "2019": 1.2762815625000004,
+   "2020": 1.2155062500000002,
+   "2021": 1.1576250000000001,
+   "2022": 1.1025,
+   "2023": 1.05,
+   "2024": 1.0
+  },
+  "function_trended_claims": [
+   {
+    "capped": {
+     "cumulative_dev_incurred": [
+      108843.53741496598,
+      226757.36961451246
+     ],
+     "cumulative_dev_paid": [
+      45351.47392290249,
+      81632.65306122448
+     ],
+     "cumulative_reserved_amount": [
+      63492.063492063484,
+      145124.716553288
+     ],
+     "development_months": [
+      12,
+      24
+     ],
+     "incremental_dev_incurred": [
+      108843.53741496598,
+      117913.83219954648
+     ],
+     "incremental_dev_paid": [
+      45351.47392290249,
+      36281.17913832199
+     ],
+     "latest_development_month": 24,
+     "latest_incurred": 226757.36961451246,
+     "latest_paid": 81632.65306122448,
+     "latest_reserved_amount": 145124.716553288,
+     "mean_payment_duration": 17.333333333333332
+    },
+    "claim_id": "CLM001",
+    "modelling_year": 2022,
+    "uncapped": {
+     "cumulative_dev_incurred": [
+      108843.53741496598,
+      226757.36961451246
+     ],
+     "cumulative_dev_paid": [
+      45351.47392290249,
+      81632.65306122448
+     ],
+     "cumulative_reserved_amount": [
+      63492.063492063484,
+      145124.716553288
+     ],
+     "development_months": [
+      12,
+      24
+     ],
+     "incremental_dev_incurred": [
+      108843.53741496598,
+      117913.83219954648
+     ],
+     "incremental_dev_paid": [
+      45351.47392290249,
+      36281.17913832199
+     ],
+     "latest_development_month": 24,
+     "latest_incurred": 226757.36961451246,
+     "latest_paid": 81632.65306122448,
+     "latest_reserved_amount": 145124.716553288,
+     "mean_payment_duration": 17.333333333333332
+    }
+   },
+   {
+    "capped": {
+     "cumulative_dev_incurred": [
+      54421.76870748299
+     ],
+     "cumulative_dev_paid": [
+      18140.589569161
+     ],
+     "cumulative_reserved_amount": [
+      36281.17913832199
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      54421.76870748299
+     ],
+     "incremental_dev_paid": [
+      18140.589569161
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 54421.76870748299,
+     "latest_paid": 18140.589569161,
+     "latest_reserved_amount": 36281.17913832199,
+     "mean_payment_duration": 12.0
+    },
+    "claim_id": "CLM002",
+    "modelling_year": 2022,
+    "uncapped": {
+     "cumulative_dev_incurred": [
+      54421.76870748299
+     ],
+     "cumulative_dev_paid": [
+      18140.589569161
+     ],
+     "cumulative_reserved_amount": [
+      36281.17913832199
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      54421.76870748299
+     ],
+     "incremental_dev_paid": [
+      18140.589569161
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 54421.76870748299,
+     "latest_paid": 18140.589569161,
+     "latest_reserved_amount": 36281.17913832199,
+     "mean_payment_duration": 12.0
+    }
+   },
+   {
+    "capped": {
+     "cumulative_dev_incurred": [
+      333333.3333333333
+     ],
+     "cumulative_dev_paid": [
+      142857.14285714284
+     ],
+     "cumulative_reserved_amount": [
+      190476.19047619047
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      333333.3333333333
+     ],
+     "incremental_dev_paid": [
+      142857.14285714284
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 333333.3333333333,
+     "latest_paid": 142857.14285714284,
+     "latest_reserved_amount": 190476.19047619047,
+     "mean_payment_duration": 12.0
+    },
+    "claim_id": "CLM003",
+    "modelling_year": 2023,
+    "uncapped": {
+     "cumulative_dev_incurred": [
+      333333.3333333333
+     ],
+     "cumulative_dev_paid": [
+      142857.14285714284
+     ],
+     "cumulative_reserved_amount": [
+      190476.19047619047
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      333333.3333333333
+     ],
+     "incremental_dev_paid": [
+      142857.14285714284
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 333333.3333333333,
+     "latest_paid": 142857.14285714284,
+     "latest_reserved_amount": 190476.19047619047,
+     "mean_payment_duration": 12.0
+    }
+   }
+  ],
+  "function_trended_exposures": [
+   {
+    "attachment_point": 0.0,
+    "exposure_id": "EXP2022",
+    "exposure_value": 907029.4784580498,
+    "limit": 1000000.0,
+    "modelling_year": 2022
+   },
+   {
+    "attachment_point": 0.0,
+    "exposure_id": "EXP2023",
+    "exposure_value": 1142857.1428571427,
+    "limit": 1200000.0,
+    "modelling_year": 2023
+   }
+  ],
+  "get_trend_factors": {
+   "base_year": 2024,
+   "claim": {
+    "2018": 1.3400956406250004,
+    "2019": 1.2762815625000004,
+    "2020": 1.2155062500000002,
+    "2021": 1.1576250000000001,
+    "2022": 1.1025,
+    "2023": 1.05,
+    "2024": 1.0
+   },
+   "exposure": {
+    "2018": 1.3400956406250004,
+    "2019": 1.2762815625000004,
+    "2020": 1.2155062500000002,
+    "2021": 1.1576250000000001,
+    "2022": 1.1025,
+    "2023": 1.05,
+    "2024": 1.0
+   }
+  },
+  "missing_year": {
+   "error": "KeyError",
+   "message": "1999"
+  },
+  "trended_claims": [
+   {
+    "capped": {
+     "cumulative_dev_incurred": [
+      108843.53741496598,
+      226757.36961451246
+     ],
+     "cumulative_dev_paid": [
+      45351.47392290249,
+      81632.65306122448
+     ],
+     "cumulative_reserved_amount": [
+      63492.063492063484,
+      145124.716553288
+     ],
+     "development_months": [
+      12,
+      24
+     ],
+     "incremental_dev_incurred": [
+      108843.53741496598,
+      117913.83219954648
+     ],
+     "incremental_dev_paid": [
+      45351.47392290249,
+      36281.17913832199
+     ],
+     "latest_development_month": 24,
+     "latest_incurred": 226757.36961451246,
+     "latest_paid": 81632.65306122448,
+     "latest_reserved_amount": 145124.716553288,
+     "mean_payment_duration": 17.333333333333332
+    },
+    "claim_id": "CLM001",
+    "modelling_year": 2022,
+    "uncapped": {
+     "cumulative_dev_incurred": [
+      108843.53741496598,
+      226757.36961451246
+     ],
+     "cumulative_dev_paid": [
+      45351.47392290249,
+      81632.65306122448
+     ],
+     "cumulative_reserved_amount": [
+      63492.063492063484,
+      145124.716553288
+     ],
+     "development_months": [
+      12,
+      24
+     ],
+     "incremental_dev_incurred": [
+      108843.53741496598,
+      117913.83219954648
+     ],
+     "incremental_dev_paid": [
+      45351.47392290249,
+      36281.17913832199
+     ],
+     "latest_development_month": 24,
+     "latest_incurred": 226757.36961451246,
+     "latest_paid": 81632.65306122448,
+     "latest_reserved_amount": 145124.716553288,
+     "mean_payment_duration": 17.333333333333332
+    }
+   },
+   {
+    "capped": {
+     "cumulative_dev_incurred": [
+      54421.76870748299
+     ],
+     "cumulative_dev_paid": [
+      18140.589569161
+     ],
+     "cumulative_reserved_amount": [
+      36281.17913832199
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      54421.76870748299
+     ],
+     "incremental_dev_paid": [
+      18140.589569161
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 54421.76870748299,
+     "latest_paid": 18140.589569161,
+     "latest_reserved_amount": 36281.17913832199,
+     "mean_payment_duration": 12.0
+    },
+    "claim_id": "CLM002",
+    "modelling_year": 2022,
+    "uncapped": {
+     "cumulative_dev_incurred": [
+      54421.76870748299
+     ],
+     "cumulative_dev_paid": [
+      18140.589569161
+     ],
+     "cumulative_reserved_amount": [
+      36281.17913832199
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      54421.76870748299
+     ],
+     "incremental_dev_paid": [
+      18140.589569161
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 54421.76870748299,
+     "latest_paid": 18140.589569161,
+     "latest_reserved_amount": 36281.17913832199,
+     "mean_payment_duration": 12.0
+    }
+   },
+   {
+    "capped": {
+     "cumulative_dev_incurred": [
+      333333.3333333333
+     ],
+     "cumulative_dev_paid": [
+      142857.14285714284
+     ],
+     "cumulative_reserved_amount": [
+      190476.19047619047
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      333333.3333333333
+     ],
+     "incremental_dev_paid": [
+      142857.14285714284
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 333333.3333333333,
+     "latest_paid": 142857.14285714284,
+     "latest_reserved_amount": 190476.19047619047,
+     "mean_payment_duration": 12.0
+    },
+    "claim_id": "CLM003",
+    "modelling_year": 2023,
+    "uncapped": {
+     "cumulative_dev_incurred": [
+      333333.3333333333
+     ],
+     "cumulative_dev_paid": [
+      142857.14285714284
+     ],
+     "cumulative_reserved_amount": [
+      190476.19047619047
+     ],
+     "development_months": [
+      12
+     ],
+     "incremental_dev_incurred": [
+      333333.3333333333
+     ],
+     "incremental_dev_paid": [
+      142857.14285714284
+     ],
+     "latest_development_month": 12,
+     "latest_incurred": 333333.3333333333,
+     "latest_paid": 142857.14285714284,
+     "latest_reserved_amount": 190476.19047619047,
+     "mean_payment_duration": 12.0
+    }
+   }
+  ],
+  "trended_exposures": [
+   {
+    "attachment_point": 0.0,
+    "exposure_id": "EXP2022",
+    "exposure_value": 907029.4784580498,
+    "limit": 1000000.0,
+    "modelling_year": 2022
+   },
+   {
+    "attachment_point": 0.0,
+    "exposure_id": "EXP2023",
+    "exposure_value": 1142857.1428571427,
+    "limit": 1200000.0,
+    "modelling_year": 2023
+   }
+  ]
+ },
+ "triangle_incurred": {
+  "bad_value_type": {
+   "error": "ValueError",
+   "message": "value_type must be 'incurred' or 'paid', got 'oops'"
+  },
+  "demo": {
+   "age_to_age": {
+    "2022": {
+     "12": 1.3888888888888888
+    },
+    "2023": {}
+   },
+   "avg_simple": {
+    "12": 1.3888888888888888
+   },
+   "avg_volume": {
+    "12": 1.3888888888888888
+   },
+   "dev_periods": [
+    12,
+    24
+   ],
+   "fit_curve": {
+    "EXPONENTIAL": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    },
+    "INVERSE_POWER": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    },
+    "POWER": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    },
+    "WEIBULL": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    }
+   },
+   "incremental": {
+    "2022": {
+     "12": 180000.0,
+     "24": 70000.0
+    },
+    "2023": {
+     "12": 350000.0,
+     "24": null
+    }
+   },
+   "latest_diagonal": {
+    "2022": 250000.0,
+    "2023": 350000.0
+   },
+   "origin_years": [
+    2022,
+    2023
+   ],
+   "pattern_by_origin_year": {
+    "error": "ZeroDivisionError",
+    "message": "float division by zero"
+   },
+   "pattern_exponential_tail": {
+    "error": "ZeroDivisionError",
+    "message": "float division by zero"
+   },
+   "round_trip_cumulative": {
+    "2022": {
+     "12": 180000.0,
+     "24": 250000.0
+    },
+    "2023": {
+     "12": 350000.0,
+     "24": null
+    }
+   },
+   "triangle": {
+    "2022": {
+     "12": 180000.0,
+     "24": 250000.0
+    },
+    "2023": {
+     "12": 350000.0
+    }
+   }
+  },
+  "synthetic": {
+   "age_to_age": {
+    "2018": {
+     "12": 1.9,
+     "24": 1.4645000000000001,
+     "36": 1.2444,
+     "48": 1.1
+    },
+    "2019": {
+     "12": 1.919,
+     "24": 1.4789999999999999,
+     "36": 1.22
+    },
+    "2020": {
+     "12": 1.938,
+     "24": 1.45
+    },
+    "2021": {
+     "12": 1.9
+    },
+    "2022": {}
+   },
+   "avg_simple": {
+    "12": 1.91425,
+    "24": 1.4645,
+    "36": 1.2322,
+    "48": 1.1
+   },
+   "avg_volume": {
+    "12": 1.9143999999999999,
+    "24": 1.4637976963969288,
+    "36": 1.2314985862393968,
+    "48": 1.1
+   },
+   "dev_periods": [
+    12,
+    24,
+    36,
+    48,
+    60
+   ],
+   "fit_curve": {
+    "EXPONENTIAL": [
+     {
+      "a": 0.6782444641802541,
+      "b": -0.06110136751761915
+     },
+     {
+      "mean_residual": -0.13026833795476106,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.5,
+      "r_squared": 0.9964765116257582,
+      "std_residual": 0.6950037123113114
+     }
+    ],
+    "INVERSE_POWER": [
+     {
+      "a": 118.4450168345636,
+      "b": -1.7439887660033568,
+      "c": 3.0
+     },
+     {
+      "mean_residual": -0.06423680339910479,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.5,
+      "r_squared": 0.9257653066650585,
+      "std_residual": 0.49585646420014
+     }
+    ],
+    "POWER": [
+     {
+      "a": 3.666058021463032,
+      "b": 0.9483866584657277
+     },
+     {
+      "mean_residual": 0.5868547087374608,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.75,
+      "r_squared": -2.451355236813241,
+      "std_residual": 0.394463624219864
+     }
+    ],
+    "WEIBULL": [
+     {
+      "a": 0.08932227893072593,
+      "b": 0.8297662693883106
+     },
+     {
+      "mean_residual": -0.025978885420752315,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.5,
+      "r_squared": 0.9755549688287086,
+      "std_residual": 0.7066293919108485
+     }
+    ]
+   },
+   "incremental": {
+    "2018": {
+     "12": 1000.0,
+     "24": 900.0,
+     "36": 882.5500000000002,
+     "48": 680.0552200000002,
+     "60": 346.2605220000005
+    },
+    "2019": {
+     "12": 1100.0,
+     "24": 1010.9000000000001,
+     "36": 1011.1210999999998,
+     "48": 686.844642,
+     "60": null
+    },
+    "2020": {
+     "12": 1250.0,
+     "24": 1172.5,
+     "36": 1090.125,
+     "48": null,
+     "60": null
+    },
+    "2021": {
+     "12": 1400.0,
+     "24": 1260.0,
+     "36": null,
+     "48": null,
+     "60": null
+    },
+    "2022": {
+     "12": 1500.0,
+     "24": null,
+     "36": null,
+     "48": null,
+     "60": null
+    }
+   },
+   "latest_diagonal": {
+    "2018": 3808.865742000001,
+    "2019": 3808.865742,
+    "2020": 3512.625,
+    "2021": 2660.0,
+    "2022": 1500.0
+   },
+   "origin_years": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "pattern_by_origin_year": {
+    "2018": 1.05,
+    "2019": 1.1601589437982214,
+    "2020": 1.413543299590325,
+    "2021": 2.0562358449143807,
+    "2022": 4.002487132122494
+   },
+   "pattern_exponential_tail": {
+    "12": 4.002487132122494,
+    "24": 2.0562358449143807,
+    "36": 1.413543299590325,
+    "48": 1.1601589437982214,
+    "60": 1.05
+   },
+   "round_trip_cumulative": {
+    "2018": {
+     "12": 1000.0,
+     "24": 1900.0,
+     "36": 2782.55,
+     "48": 3462.6052200000004,
+     "60": 3808.865742000001
+    },
+    "2019": {
+     "12": 1100.0,
+     "24": 2110.9,
+     "36": 3122.0211,
+     "48": 3808.865742,
+     "60": null
+    },
+    "2020": {
+     "12": 1250.0,
+     "24": 2422.5,
+     "36": 3512.625,
+     "48": null,
+     "60": null
+    },
+    "2021": {
+     "12": 1400.0,
+     "24": 2660.0,
+     "36": null,
+     "48": null,
+     "60": null
+    },
+    "2022": {
+     "12": 1500.0,
+     "24": null,
+     "36": null,
+     "48": null,
+     "60": null
+    }
+   },
+   "triangle": {
+    "2018": {
+     "12": 1000.0,
+     "24": 1900.0,
+     "36": 2782.55,
+     "48": 3462.6052200000004,
+     "60": 3808.865742000001
+    },
+    "2019": {
+     "12": 1100.0,
+     "24": 2110.9,
+     "36": 3122.0211,
+     "48": 3808.865742
+    },
+    "2020": {
+     "12": 1250.0,
+     "24": 2422.5,
+     "36": 3512.625
+    },
+    "2021": {
+     "12": 1400.0,
+     "24": 2660.0
+    },
+    "2022": {
+     "12": 1500.0
+    }
+   }
+  }
+ },
+ "triangle_paid": {
+  "demo": {
+   "age_to_age": {
+    "2022": {
+     "12": 1.2857142857142858
+    },
+    "2023": {}
+   },
+   "avg_simple": {
+    "12": 1.2857142857142858
+   },
+   "avg_volume": {
+    "12": 1.2857142857142858
+   },
+   "dev_periods": [
+    12,
+    24
+   ],
+   "fit_curve": {
+    "EXPONENTIAL": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    },
+    "INVERSE_POWER": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    },
+    "POWER": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    },
+    "WEIBULL": {
+     "error": "ZeroDivisionError",
+     "message": "float division by zero"
+    }
+   },
+   "incremental": {
+    "2022": {
+     "12": 70000.0,
+     "24": 20000.0
+    },
+    "2023": {
+     "12": 150000.0,
+     "24": null
+    }
+   },
+   "latest_diagonal": {
+    "2022": 90000.0,
+    "2023": 150000.0
+   },
+   "origin_years": [
+    2022,
+    2023
+   ],
+   "pattern_by_origin_year": {
+    "error": "ZeroDivisionError",
+    "message": "float division by zero"
+   },
+   "pattern_exponential_tail": {
+    "error": "ZeroDivisionError",
+    "message": "float division by zero"
+   },
+   "round_trip_cumulative": {
+    "2022": {
+     "12": 70000.0,
+     "24": 90000.0
+    },
+    "2023": {
+     "12": 150000.0,
+     "24": null
+    }
+   },
+   "triangle": {
+    "2022": {
+     "12": 70000.0,
+     "24": 90000.0
+    },
+    "2023": {
+     "12": 150000.0
+    }
+   }
+  },
+  "synthetic_scaled": {
+   "age_to_age": {
+    "2018": {
+     "12": 1.9,
+     "24": 1.4645,
+     "36": 1.2444000000000002,
+     "48": 1.1
+    },
+    "2019": {
+     "12": 1.919,
+     "24": 1.4789999999999999,
+     "36": 1.22
+    },
+    "2020": {
+     "12": 1.938,
+     "24": 1.45
+    },
+    "2021": {
+     "12": 1.9
+    },
+    "2022": {}
+   },
+   "avg_simple": {
+    "12": 1.91425,
+    "24": 1.4645,
+    "36": 1.2322000000000002,
+    "48": 1.1
+   },
+   "avg_volume": {
+    "12": 1.9143999999999999,
+    "24": 1.4637976963969284,
+    "36": 1.2314985862393968,
+    "48": 1.1
+   },
+   "dev_periods": [
+    12,
+    24,
+    36,
+    48,
+    60
+   ],
+   "fit_curve": {
+    "EXPONENTIAL": [
+     {
+      "a": 0.6782444641802539,
+      "b": -0.06110136751761914
+     },
+     {
+      "mean_residual": -0.13026833795476067,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.5,
+      "r_squared": 0.9964765116257581,
+      "std_residual": 0.6950037123113115
+     }
+    ],
+    "INVERSE_POWER": [
+     {
+      "a": 118.4450168345635,
+      "b": -1.7439887660033566,
+      "c": 3.0
+     },
+     {
+      "mean_residual": -0.06423680339910447,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.5,
+      "r_squared": 0.9257653066650585,
+      "std_residual": 0.49585646420014007
+     }
+    ],
+    "POWER": [
+     {
+      "a": 3.6660580214630305,
+      "b": 0.9483866584657277
+     },
+     {
+      "mean_residual": 0.586854708737461,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.75,
+      "r_squared": -2.451355236813244,
+      "std_residual": 0.39446362421986364
+     }
+    ],
+    "WEIBULL": [
+     {
+      "a": 0.08932227893072593,
+      "b": 0.8297662693883104
+     },
+     {
+      "mean_residual": -0.025978885420752315,
+      "proportion_outside_range": 0.0,
+      "proportion_positive": 0.5,
+      "r_squared": 0.9755549688287086,
+      "std_residual": 0.7066293919108484
+     }
+    ]
+   },
+   "incremental": {
+    "2018": {
+     "12": 600.0,
+     "24": 540.0,
+     "36": 529.53,
+     "48": 408.03313200000025,
+     "60": 207.75631320000002
+    },
+    "2019": {
+     "12": 660.0,
+     "24": 606.54,
+     "36": 606.67266,
+     "48": 412.1067851999999,
+     "60": null
+    },
+    "2020": {
+     "12": 750.0,
+     "24": 703.5,
+     "36": 654.0749999999998,
+     "48": null,
+     "60": null
+    },
+    "2021": {
+     "12": 840.0,
+     "24": 756.0,
+     "36": null,
+     "48": null,
+     "60": null
+    },
+    "2022": {
+     "12": 900.0,
+     "24": null,
+     "36": null,
+     "48": null,
+     "60": null
+    }
+   },
+   "latest_diagonal": {
+    "2018": 2285.3194452000002,
+    "2019": 2285.3194452,
+    "2020": 2107.575,
+    "2021": 1596.0,
+    "2022": 900.0
+   },
+   "origin_years": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "pattern_by_origin_year": {
+    "2018": 1.05,
+    "2019": 1.1601589437982216,
+    "2020": 1.4135432995903252,
+    "2021": 2.056235844914381,
+    "2022": 4.002487132122495
+   },
+   "pattern_exponential_tail": {
+    "12": 4.002487132122495,
+    "24": 2.056235844914381,
+    "36": 1.4135432995903252,
+    "48": 1.1601589437982216,
+    "60": 1.05
+   },
+   "round_trip_cumulative": {
+    "2018": {
+     "12": 600.0,
+     "24": 1140.0,
+     "36": 1669.53,
+     "48": 2077.563132,
+     "60": 2285.3194452000002
+    },
+    "2019": {
+     "12": 660.0,
+     "24": 1266.54,
+     "36": 1873.21266,
+     "48": 2285.3194452,
+     "60": null
+    },
+    "2020": {
+     "12": 750.0,
+     "24": 1453.5,
+     "36": 2107.575,
+     "48": null,
+     "60": null
+    },
+    "2021": {
+     "12": 840.0,
+     "24": 1596.0,
+     "36": null,
+     "48": null,
+     "60": null
+    },
+    "2022": {
+     "12": 900.0,
+     "24": null,
+     "36": null,
+     "48": null,
+     "60": null
+    }
+   },
+   "triangle": {
+    "2018": {
+     "12": 600.0,
+     "24": 1140.0,
+     "36": 1669.53,
+     "48": 2077.563132,
+     "60": 2285.3194452000002
+    },
+    "2019": {
+     "12": 660.0,
+     "24": 1266.54,
+     "36": 1873.21266,
+     "48": 2285.3194452
+    },
+    "2020": {
+     "12": 750.0,
+     "24": 1453.5,
+     "36": 2107.575
+    },
+    "2021": {
+     "12": 840.0,
+     "24": 1596.0
+    },
+    "2022": {
+     "12": 900.0
+    }
+   }
+  }
+ }
+}
