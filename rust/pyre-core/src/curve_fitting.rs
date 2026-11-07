@@ -71,7 +71,7 @@ fn sqrt(x: f64) -> CurveResult<f64> {
 }
 
 /// `math.exp`: overflow from a finite argument raises `OverflowError`.
-fn exp(x: f64) -> CurveResult<f64> {
+pub(crate) fn exp(x: f64) -> CurveResult<f64> {
     let r = x.exp();
     if r.is_infinite() && x.is_finite() {
         Err(CurveError::MathRange)
@@ -91,7 +91,7 @@ fn sq(x: f64) -> CurveResult<f64> {
 }
 
 /// Python `base ** exponent` on floats (base > 0 here): overflow raises `OverflowError`.
-fn pow(base: f64, exponent: f64) -> CurveResult<f64> {
+pub(crate) fn pow(base: f64, exponent: f64) -> CurveResult<f64> {
     let r = base.powf(exponent);
     if r.is_infinite() && base.is_finite() && exponent.is_finite() {
         Err(CurveError::PowRange)
@@ -101,7 +101,7 @@ fn pow(base: f64, exponent: f64) -> CurveResult<f64> {
 }
 
 /// Python `sum()` over floats (CPython >= 3.12 uses Neumaier compensated summation).
-fn py_sum<I: Iterator<Item = f64>>(it: I) -> f64 {
+pub(crate) fn py_sum<I: Iterator<Item = f64>>(it: I) -> f64 {
     let mut total = 0.0_f64;
     let mut c = 0.0_f64;
     for x in it {
@@ -128,7 +128,7 @@ fn mean(values: &[f64]) -> CurveResult<f64> {
 }
 
 /// Python float division: a zero divisor raises `ZeroDivisionError`.
-fn fdiv(numerator: f64, divisor: f64) -> CurveResult<f64> {
+pub(crate) fn fdiv(numerator: f64, divisor: f64) -> CurveResult<f64> {
     if divisor == 0.0 {
         Err(CurveError::FloatZeroDivision)
     } else {

@@ -5,7 +5,7 @@ use pyo3::types::PyDict;
 use pyre_core::curve_fitting::{self, CurveError};
 
 /// Map a kernel error to the Python exception (type and message) the old code raised.
-fn curve_err(e: CurveError) -> PyErr {
+pub(crate) fn curve_err(e: CurveError) -> PyErr {
     let msg = e.to_string();
     match e {
         CurveError::ZeroDivision | CurveError::FloatZeroDivision => {

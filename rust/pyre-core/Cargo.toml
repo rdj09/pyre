@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 chrono = "0.4"
+indexmap = "2"

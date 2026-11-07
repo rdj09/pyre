@@ -654,8 +654,6 @@ impl Claims {
 
 /// Snapshot every claim into plain Rust data (forcing the capped/uncapped caches),
 /// so kernels can then run without the GIL.
-// Not yet called: first consumers are Triangle.from_claims / bulk layering (Task 10).
-#[allow(dead_code)]
 pub fn snapshot_claims(py: Python<'_>, claims: &Bound<'_, Claims>) -> PyResult<Vec<ClaimData>> {
     let items: Vec<Py<Claim>> = claims
         .borrow()

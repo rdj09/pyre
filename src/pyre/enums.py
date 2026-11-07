@@ -63,3 +63,13 @@ class FrequencyDistribution(Enum):
     POISSON = auto()
     NEGATIVE_BINOMIAL = auto()
     OTHER = auto()
+
+
+class CurveType(Enum):
+    """Enum representing different types of curves that can be fitted to triangle data."""
+
+    EXPONENTIAL = auto()
+    POWER = auto()
+    WEIBULL = auto()
+    INVERSE_POWER = auto()
+    OTHER = auto()

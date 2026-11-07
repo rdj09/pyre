@@ -11,4 +11,5 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.25", features = ["abi3-py310", "chrono"] }
 chrono = "0.4"
+indexmap = "2"
 pyre-core = { path = "../pyre-core" }
