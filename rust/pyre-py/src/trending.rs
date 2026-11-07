@@ -6,9 +6,9 @@ use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::trending::{self as core, TrendError};
 
 use crate::claims::{Claim, ClaimDevelopmentHistory, Claims};
-use crate::subclass::reject_extras_on_base;
 use crate::dataclass::reduce;
 use crate::exposures::{Exposure, ExposureValues, Exposures};
+use crate::subclass::reject_extras_on_base;
 
 type Factors = IndexMap<i64, f64>;
 

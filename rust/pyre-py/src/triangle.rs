@@ -3,13 +3,15 @@ use indexmap::IndexMap;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyTuple, PyType};
-use pyre_core::triangle::{self as core, Cells, CurveType, IbnerPatternExtractor as CoreIbner, TriangleError, ValueType};
+use pyre_core::triangle::{
+    self as core, Cells, CurveType, IbnerPatternExtractor as CoreIbner, TriangleError, ValueType,
+};
 
 use crate::claims::{snapshot_claims, Claims};
 use crate::convert::enum_from_obj;
-use crate::subclass::reject_extras_on_base;
 use crate::dataclass::reduce;
 use crate::kernels::curve_err;
+use crate::subclass::reject_extras_on_base;
 
 fn type_repr(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     obj.get_type().repr().map(|r| r.to_string())
@@ -285,7 +287,10 @@ impl Triangle {
         let m = PyDict::new(py);
         m.set_item("r_squared", fit.r_squared)?;
         m.set_item("proportion_positive", fit.errors.proportion_positive)?;
-        m.set_item("proportion_outside_range", fit.errors.proportion_outside_range)?;
+        m.set_item(
+            "proportion_outside_range",
+            fit.errors.proportion_outside_range,
+        )?;
         m.set_item("mean_residual", fit.errors.mean_residual)?;
         m.set_item("std_residual", fit.errors.std_residual)?;
         Ok((params, m))
@@ -332,7 +337,10 @@ impl Triangle {
     }
 
     #[classmethod]
-    fn from_dict<'py>(cls: &Bound<'py, PyType>, d: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    fn from_dict<'py>(
+        cls: &Bound<'py, PyType>,
+        d: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let py = cls.py();
         let kwargs = PyDict::new(py);
         if let Some(t) = d.get_item("triangle")? {
@@ -494,7 +502,10 @@ impl IBNERPatternExtractor {
     }
 
     #[classmethod]
-    fn from_dict<'py>(cls: &Bound<'py, PyType>, d: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    fn from_dict<'py>(
+        cls: &Bound<'py, PyType>,
+        d: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let py = cls.py();
         let t = d
             .get_item("triangle")?

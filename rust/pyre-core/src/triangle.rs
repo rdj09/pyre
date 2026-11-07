@@ -7,9 +7,7 @@
 use indexmap::IndexMap;
 
 use crate::claims::ClaimData;
-use crate::curve_fitting::{
-    self, exp, fdiv, pow, py_sum, CurveError, ErrorAssessment,
-};
+use crate::curve_fitting::{self, exp, fdiv, pow, py_sum, CurveError, ErrorAssessment};
 
 pub type Cells = IndexMap<i64, IndexMap<i64, Option<f64>>>;
 
@@ -111,7 +109,11 @@ impl Triangle {
     }
 
     pub fn get_value(&self, origin: i64, dev: i64) -> Option<f64> {
-        self.cells.get(&origin).and_then(|r| r.get(&dev)).copied().flatten()
+        self.cells
+            .get(&origin)
+            .and_then(|r| r.get(&dev))
+            .copied()
+            .flatten()
     }
 
     /// `triangle[origin, dev] = value`, extending the axes as the Python did.
@@ -123,7 +125,10 @@ impl Triangle {
                 self.origin_years.sort_unstable();
             }
         }
-        self.cells.get_mut(&origin).expect("inserted").insert(dev, value);
+        self.cells
+            .get_mut(&origin)
+            .expect("inserted")
+            .insert(dev, value);
         if !self.dev_periods.contains(&dev) {
             self.dev_periods.push(dev);
             self.dev_periods.sort_unstable();
@@ -200,7 +205,11 @@ impl Triangle {
             }
             out.insert(oy, row);
         }
-        Triangle::new(out, Some(self.origin_years.clone()), Some(self.dev_periods.clone()))
+        Triangle::new(
+            out,
+            Some(self.origin_years.clone()),
+            Some(self.dev_periods.clone()),
+        )
     }
 
     pub fn to_cumulative(&self) -> Triangle {
@@ -221,7 +230,11 @@ impl Triangle {
             }
             out.insert(oy, row);
         }
-        Triangle::new(out, Some(self.origin_years.clone()), Some(self.dev_periods.clone()))
+        Triangle::new(
+            out,
+            Some(self.origin_years.clone()),
+            Some(self.dev_periods.clone()),
+        )
     }
 
     /// Aggregate the CAPPED histories of `claims` by modelling year and development month.
@@ -237,7 +250,9 @@ impl Triangle {
                 ValueType::Incurred => &c.capped.incurred,
                 ValueType::Paid => &c.capped.paid,
             };
-            let row = cells.get_mut(&(c.modelling_year as i64)).expect("year listed");
+            let row = cells
+                .get_mut(&(c.modelling_year as i64))
+                .expect("year listed");
             for (dp, v) in c.capped.months.iter().zip(values) {
                 seen.push(*dp);
                 let cell = row.entry(*dp).or_insert(Some(0.0));
@@ -289,9 +304,10 @@ impl Triangle {
                 let mut num = 0.0;
                 let mut den = 0.0;
                 for &oy in &self.origin_years {
-                    if let (Some(c), Some(n)) =
-                        (self.get_value(oy, dev), self.get_value(oy, self.dev_periods[idx + 1]))
-                    {
+                    if let (Some(c), Some(n)) = (
+                        self.get_value(oy, dev),
+                        self.get_value(oy, self.dev_periods[idx + 1]),
+                    ) {
                         if c != 0.0 {
                             num += n;
                             den += c;
@@ -393,7 +409,13 @@ impl Triangle {
 /// The fitted age-to-age factor at development period `t` (shared by `fit_curve`'s expected
 /// values and the pattern builder, as in Python).
 fn fitted_factor(curve: CurveType, params: &[(&'static str, f64)], t: f64) -> TResult<f64> {
-    let p = |name: &str| params.iter().find(|(n, _)| *n == name).map(|(_, v)| *v).unwrap_or(0.0);
+    let p = |name: &str| {
+        params
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0)
+    };
     Ok(match curve {
         CurveType::Exponential => 1.0 + exp(p("a") + p("b") * t)?,
         CurveType::Power => p("a") * pow(p("b"), t)?,
@@ -470,7 +492,11 @@ impl IbnerPatternExtractor {
     /// Snapshot `triangle` and compute N and D eagerly, as the Python `__init__` did.
     pub fn new(triangle: &Triangle) -> Result<Self, CurveError> {
         let empty_rows = || -> Cells {
-            triangle.origin_years.iter().map(|oy| (*oy, IndexMap::new())).collect()
+            triangle
+                .origin_years
+                .iter()
+                .map(|oy| (*oy, IndexMap::new()))
+                .collect()
         };
         let mut ex = IbnerPatternExtractor {
             cells: triangle.cells.clone(),
@@ -489,7 +515,13 @@ impl IbnerPatternExtractor {
             let cumulative: Vec<Option<f64>> = self
                 .dev_periods
                 .iter()
-                .map(|d| self.cells.get(&oy).and_then(|r| r.get(d)).copied().flatten())
+                .map(|d| {
+                    self.cells
+                        .get(&oy)
+                        .and_then(|r| r.get(d))
+                        .copied()
+                        .flatten()
+                })
                 .collect();
             for (idx, &d) in self.dev_periods.iter().enumerate() {
                 let n_row = self.n_triangle.entry(oy).or_default();
@@ -525,7 +557,12 @@ impl IbnerPatternExtractor {
         for &oy in &self.origin_years {
             let row = normalized.entry(oy).or_default();
             for (idx, d) in self.dev_periods.iter().enumerate() {
-                let value = self.d_triangle.get(&oy).and_then(|r| r.get(d)).copied().flatten();
+                let value = self
+                    .d_triangle
+                    .get(&oy)
+                    .and_then(|r| r.get(d))
+                    .copied()
+                    .flatten();
                 if let Some(v) = value {
                     row.insert(*d, Some(if idx == 0 { 1.0 } else { v }));
                 }
@@ -600,7 +637,10 @@ mod tests {
     #[test]
     fn incremental_round_trip() {
         let t = tri();
-        assert_eq!(t.to_incremental().to_cumulative().get_value(2020, 2), Some(15.0));
+        assert_eq!(
+            t.to_incremental().to_cumulative().get_value(2020, 2),
+            Some(15.0)
+        );
     }
 
     #[test]
@@ -638,7 +678,10 @@ mod tests {
     fn ibner_pattern() {
         let ex = IbnerPatternExtractor::new(&ibner_tri()).unwrap();
         let p = ex.ibner_pattern();
-        assert_eq!(p.keys().copied().collect::<Vec<_>>(), vec![2020, 2021, 2022]);
+        assert_eq!(
+            p.keys().copied().collect::<Vec<_>>(),
+            vec![2020, 2021, 2022]
+        );
         assert_eq!(p[&2020], 1.0);
         assert!((p[&2021] - 175.0 / 150.0).abs() < 1e-12);
         assert!((p[&2022] - 175.0 / 100.0).abs() < 1e-12);
@@ -647,7 +690,10 @@ mod tests {
     #[test]
     fn ibner_zero_prev_errors() {
         let mut cells = Cells::new();
-        cells.insert(2020, [(12, Some(0.0)), (24, Some(5.0))].into_iter().collect());
+        cells.insert(
+            2020,
+            [(12, Some(0.0)), (24, Some(5.0))].into_iter().collect(),
+        );
         let err = IbnerPatternExtractor::new(&Triangle::new(cells, None, None)).unwrap_err();
         assert_eq!(err, CurveError::FloatZeroDivision);
     }

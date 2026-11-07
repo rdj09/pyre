@@ -7,8 +7,8 @@ use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::treaty::{self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec};
 
 use crate::convert::{core_err, enum_from_obj, name_to_enum, pyre_exc, IdStr};
-use crate::subclass::reject_extras_on_base;
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
+use crate::subclass::reject_extras_on_base;
 
 const LAYER_FIELDS: [&str; 18] = [
     "layer_id",
