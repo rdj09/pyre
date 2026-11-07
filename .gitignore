@@ -16,7 +16,6 @@ site/
 src/pyre/exceptions/__pycache__/*
 src/pyre/models/__pycache__/*
 src/pyre/models/__pycache__/*
-src/pyre/models/Experience/*
 .worktrees/
 src/pyre/models/Exposure/__pycache__/__init__.cpython-313.pyc
 src/pyre/models/Exposure/__pycache__/exposure_curve_fitting.cpython-313.pyc
@@ -28,3 +27,8 @@ app/pages/__pycache__/*
 data/
 .venv/
 **/__pycache__/ 
+/target/
+.venv-dev/
+src/pyre/_core*.pyd
+src/pyre/_core*.so
+src/pyre/_core*.pdb
