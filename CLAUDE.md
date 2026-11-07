@@ -21,7 +21,6 @@ maturin develop --release       # build the Rust core into src/pyre/_core*.pyd (
 cargo test --workspace          # Rust unit tests (rust/pyre-core)
 pytest                          # run all tests (src-layout: pythonpath=["src", "."] set in pyproject.toml)
 pytest tests/test_claims.py -v  # module-specific
-pytest -q --ignore=tests/test_exposure_curve_fitting.py  # skip scipy-dependent test
 
 hatch run types:check           # mypy across src/pyre and tests
 ruff check src/pyre/            # lint (E, F, I, N, W, B rules; N999 ignored for exposure_ILF_* filenames)
@@ -84,7 +83,7 @@ selectable in the Panel UI (`app/pages/contract_config.py`).
 
 ### Key design patterns (post-refactor, develop branch)
 
-**Data-holding classes are Rust pyclasses with dataclass-style behaviour** (`ClaimDevelopmentHistory`, `ClaimsMetaData`, `ExposureMetaData`, `ExposureValues`, `RILayer`, `RIContractMetadata`). Required fields before optional; cross-field validation in `__post_init__`; mutation validation via `__setattr__` where needed (e.g. date ordering, non-negative checks); computed values stay `@property`. Exception: `ClaimDevelopmentHistory` validates list lengths lazily, only in `cumulative_reserved_amount` — no construction-time check.
+**Data-holding classes are Rust pyclasses with dataclass-style behaviour** (`ClaimDevelopmentHistory`, `ClaimsMetaData`, `ExposureMetaData`, `ExposureValues`, `RILayer`, `RIContractMetadata`). Required fields before optional; cross-field validation in the Rust constructors (`#[new]`) and mutation validation in the Rust setters (e.g. date ordering, non-negative checks); computed values are Rust getters. Exception: `ClaimDevelopmentHistory` validates list lengths lazily, only in `cumulative_reserved_amount` — no construction-time check.
 
 **Centralized enums** — all in `src/pyre/enums.py`, never in domain modules: `from pyre.enums import X`.
 
@@ -106,7 +105,7 @@ Triangles: `{origin_year: {dev_period: value}}` nested dicts. Claims organised b
 pyre/
 ├── src/pyre/
 │   ├── __init__.py            # public API surface (from pyre import ...)
-│   ├── __about__.py           # version = "0.0.1"
+│   ├── __about__.py           # re-exports _core.__version__ (single-sourced from the Cargo workspace)
 │   ├── enums.py               # ALL enums live here
 │   ├── _core.pyi              # stubs for the Rust extension pyre._core
 │   ├── claims/
@@ -161,7 +160,7 @@ raised under the other import path. Write new code/tests against `pyre.*`.
 
 ## Important Notes
 
-- Subclassing the Rust classes: `super().__init__(...)` works (no-op `__init__`); subclass-only extra ctor args go after all base positional args or by keyword � see `src/pyre/_core.pyi` docstring.
+- Subclassing the Rust classes: `super().__init__(...)` works (no-op `__init__`); subclass-only extra ctor args go after all base positional args or by keyword — see `src/pyre/_core.pyi` docstring.
 - `models/Experience/frequency_severity.py`: class is `SeverityFit` (was `severity_fit`).
 - Relative imports within `pyre` package — always use `from ..enums import X` style, not absolute `from pyre.enums import X`, inside `src/pyre/`.
 - Full docs: https://rdj09.github.io/pyre/ — `hatch run docs:serve` locally. The MkDocs site is Freyja-branded too (custom palette via `docs/stylesheets/freyja-docs.css`, logo/favicon/fonts in `docs/assets/`, kept in sync with `app/assets/` by `scripts/build_brand_assets.py`).
