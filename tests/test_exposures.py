@@ -70,7 +70,7 @@ class TestExposure(unittest.TestCase):
         self.assertEqual(self.exposure.modelling_year, 2024)
 
     def test_term_length_days(self):
-        self.assertEqual(self.exposure._exposure_meta.exposure_term_length_days, 365)
+        self.assertEqual(self.exposure.exposure_meta.exposure_term_length_days, 365)
 
     def test_earned_pct(self):
         # Actual/actual day count: 2024 is a leap year, so Jan1-Jun30 is 181 of

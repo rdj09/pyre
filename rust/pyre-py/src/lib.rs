@@ -2,6 +2,7 @@
 use pyo3::prelude::*;
 
 mod claims;
+mod container;
 pub mod convert;
 mod dataclass;
 mod exposures;

@@ -3,10 +3,11 @@ use chrono::NaiveDate;
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PySlice, PyTuple, PyType};
+use pyo3::types::{PyDict, PyList, PySet, PyTuple, PyType};
 use pyre_core::claims::{ClaimData, ClaimMeta, DevError, DevHistory};
 use pyre_core::treaty::ClaimYearType;
 
+use crate::container::{self, clone_items};
 use crate::convert::{enum_from_obj, name_to_enum, pyre_exc};
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
@@ -575,44 +576,14 @@ impl Claims {
         self.claims(py)?.call_method0("__iter__")
     }
 
-    fn __getitem__<'py>(slf: &Bound<'py, Self>, index: &Bound<'py, PyAny>) -> PyResult<PyObject> {
-        let py = slf.py();
-        let len = slf.borrow().items.len();
-        if let Ok(slice) = index.downcast::<PySlice>() {
-            let ix = slice.indices(len as isize)?;
-            let picked = PyList::empty(py);
-            {
-                let this = slf.borrow();
-                let mut i = ix.start;
-                for _ in 0..ix.slicelength {
-                    picked.append(this.items[i as usize].clone_ref(py))?;
-                    i += ix.step;
-                }
-            }
-            return Ok(slf.get_type().call1((picked,))?.unbind());
-        }
-        let i: isize = index.extract().map_err(|_| {
-            pyo3::exceptions::PyTypeError::new_err(format!(
-                "indices must be integers or slices, not {}",
-                index
-                    .get_type()
-                    .name()
-                    .map(|n| n.to_string())
-                    .unwrap_or_default()
-            ))
-        })?;
-        let j = if i < 0 { i + len as isize } else { i };
-        if j < 0 || j >= len as isize {
-            return Err(PyIndexError::new_err("list index out of range"));
-        }
-        Ok(slf.borrow().items[j as usize].clone_ref(py).into_any())
+    fn __getitem__(slf: &Bound<'_, Self>, index: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+        let items = clone_items(slf.py(), &slf.borrow().items);
+        container::getitem(slf.as_any(), &items, index)
     }
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        let py = slf.py();
-        let list = slf.borrow().claims(py)?;
-        let name: String = slf.get_type().getattr("__name__")?.extract()?;
-        Ok(format!("{name}({})", list.repr()?))
+        let items = clone_items(slf.py(), &slf.borrow().items);
+        container::repr(slf.as_any(), &items)
     }
 
     #[getter]

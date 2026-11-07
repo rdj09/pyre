@@ -1,12 +1,15 @@
-//! Bindings for `ExposureMetaData` and `ExposureValues`.
-use chrono::NaiveDate;
+//! Bindings for `ExposureMetaData`, `ExposureValues`, `Exposure` and `Exposures`.
+use chrono::{Datelike, NaiveDate};
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple, PyType};
-use pyre_core::exposures::{check_period, check_values, ExposureMeta};
+use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple, PyType};
+use pyre_core::exposures::{
+    check_period, check_values, earned_pct, written_value, ExposureData, ExposureMeta,
+};
 use pyre_core::treaty::ExposureBasis;
 
+use crate::container::{self, clone_items};
 use crate::convert::{enum_from_obj, name_to_enum};
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
@@ -367,8 +370,257 @@ impl ExposureValues {
     }
 }
 
+// ---- Exposure --------------------------------------------------------------------------
+
+/// An exposure: shared (not copied) metadata and values.
+#[pyclass(module = "pyre.exposures.exposures", subclass)]
+pub struct Exposure {
+    meta: Py<ExposureMetaData>,
+    values: Py<ExposureValues>,
+}
+
+impl Exposure {
+    fn pct(&self, py: Python<'_>, analysis_date: NaiveDate) -> f64 {
+        let m = self.meta.borrow(py);
+        earned_pct(
+            m.inner.exposure_period_start,
+            m.inner.exposure_period_end,
+            analysis_date,
+            m.inner.aggregate,
+        )
+    }
+
+    fn year(&self, py: Python<'_>) -> i32 {
+        self.meta.borrow(py).inner.exposure_period_start.year()
+    }
+
+    fn snapshot(&self, py: Python<'_>) -> ExposureData {
+        let m = self.meta.borrow(py);
+        let v = self.values.borrow(py);
+        ExposureData {
+            exposure_id: m.inner.exposure_id.clone(),
+            currency: m.inner.currency.clone(),
+            modelling_year: m.inner.exposure_period_start.year(),
+            period_start: m.inner.exposure_period_start,
+            period_end: m.inner.exposure_period_end,
+            aggregate: m.inner.aggregate,
+            exposure_type: m.inner.exposure_type,
+            exposure_value: v.exposure_value,
+            attachment_point: v.attachment_point,
+            limit: v.limit,
+        }
+    }
+}
+
+#[pymethods]
+impl Exposure {
+    #[new]
+    #[pyo3(signature = (exposure_meta, exposure_values))]
+    fn new(exposure_meta: Py<ExposureMetaData>, exposure_values: Py<ExposureValues>) -> Self {
+        Exposure {
+            meta: exposure_meta,
+            values: exposure_values,
+        }
+    }
+
+    #[getter]
+    fn exposure_meta(&self, py: Python<'_>) -> Py<ExposureMetaData> {
+        self.meta.clone_ref(py)
+    }
+
+    #[getter]
+    fn exposure_values(&self, py: Python<'_>) -> Py<ExposureValues> {
+        self.values.clone_ref(py)
+    }
+
+    /// Calendar year in which the exposure period starts.
+    #[getter]
+    fn modelling_year(&self, py: Python<'_>) -> i32 {
+        self.year(py)
+    }
+
+    #[pyo3(name = "_earned_pct")]
+    fn earned_pct_py(&self, py: Python<'_>, analysis_date: NaiveDate) -> f64 {
+        self.pct(py, analysis_date)
+    }
+
+    fn earned_exposure_value(&self, py: Python<'_>, analysis_date: NaiveDate) -> f64 {
+        self.values.borrow(py).exposure_value * self.pct(py, analysis_date)
+    }
+
+    fn written_exposure_value(&self, py: Python<'_>, analysis_date: NaiveDate) -> f64 {
+        let pct = self.pct(py, analysis_date);
+        written_value(
+            self.meta.borrow(py).inner.exposure_type,
+            self.values.borrow(py).exposure_value,
+            pct,
+        )
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let m = self.meta.borrow(py);
+        let r = |s: &str| -> PyResult<String> { Ok(PyString::new(py, s).repr()?.to_string()) };
+        Ok(format!(
+            "Exposure(id={}, name={})",
+            r(&m.inner.exposure_id)?,
+            r(&m.inner.exposure_name)?
+        ))
+    }
+
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item("exposure_meta", self.meta.bind(py).call_method0("to_dict")?)?;
+        d.set_item(
+            "exposure_values",
+            self.values.bind(py).call_method0("to_dict")?,
+        )?;
+        Ok(d)
+    }
+
+    #[classmethod]
+    fn from_dict<'py>(
+        cls: &Bound<'py, PyType>,
+        d: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        let key = |k: &str| -> PyResult<Bound<'py, PyAny>> {
+            d.get_item(k)?
+                .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(k.to_string()))
+        };
+        let meta = py
+            .get_type::<ExposureMetaData>()
+            .call_method1("from_dict", (key("exposure_meta")?,))?;
+        let values = py
+            .get_type::<ExposureValues>()
+            .call_method1("from_dict", (key("exposure_values")?,))?;
+        cls.call1((meta, values))
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        reduce(slf.as_any())
+    }
+}
+
+// ---- Exposures -------------------------------------------------------------------------
+
+/// Ordered container of `Exposure` objects (same contract as `Claims`).
+#[pyclass(module = "pyre.exposures.exposures", subclass)]
+pub struct Exposures {
+    items: Vec<Py<Exposure>>,
+}
+
+#[pymethods]
+impl Exposures {
+    #[new]
+    #[pyo3(signature = (exposures))]
+    fn new(exposures: Vec<Py<Exposure>>) -> Self {
+        Exposures { items: exposures }
+    }
+
+    #[getter]
+    fn exposures<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        PyList::new(py, self.items.iter().map(|c| c.clone_ref(py)))
+    }
+
+    #[setter]
+    fn set_exposures(&mut self, value: Vec<Py<Exposure>>) {
+        self.items = value;
+    }
+
+    fn append(&mut self, exposure: Py<Exposure>) {
+        self.items.push(exposure);
+    }
+
+    fn __len__(&self) -> usize {
+        self.items.len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.exposures(py)?.call_method0("__iter__")
+    }
+
+    fn __getitem__(slf: &Bound<'_, Self>, index: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+        let items = clone_items(slf.py(), &slf.borrow().items);
+        container::getitem(slf.as_any(), &items, index)
+    }
+
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        let items = clone_items(slf.py(), &slf.borrow().items);
+        container::repr(slf.as_any(), &items)
+    }
+
+    #[getter]
+    fn modelling_years(&self, py: Python<'_>) -> Vec<i32> {
+        let mut years: Vec<i32> = self.items.iter().map(|e| e.borrow(py).year(py)).collect();
+        years.sort_unstable();
+        years.dedup();
+        years
+    }
+
+    #[getter]
+    fn currencies<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        let set = PySet::empty(py)?;
+        for e in &self.items {
+            set.add(e.borrow(py).meta.borrow(py).inner.currency.clone())?;
+        }
+        Ok(set)
+    }
+
+    #[getter]
+    fn exposure_ids(&self, py: Python<'_>) -> Vec<String> {
+        self.items
+            .iter()
+            .map(|e| e.borrow(py).meta.borrow(py).inner.exposure_id.clone())
+            .collect()
+    }
+
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        let list = PyList::empty(py);
+        for e in &self.items {
+            list.append(e.bind(py).call_method0("to_dict")?)?;
+        }
+        d.set_item("exposures", list)?;
+        Ok(d)
+    }
+
+    #[classmethod]
+    fn from_dict<'py>(
+        cls: &Bound<'py, PyType>,
+        d: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        let exposure_cls = py.get_type::<Exposure>();
+        let out = PyList::empty(py);
+        let items = d
+            .get_item("exposures")?
+            .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("exposures"))?;
+        for item in items.try_iter()? {
+            out.append(exposure_cls.call_method1("from_dict", (item?,))?)?;
+        }
+        cls.call1((out,))
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        reduce(slf.as_any())
+    }
+}
+
+/// Snapshot every exposure into plain Rust data so kernels can run without the GIL.
+// Not yet called: first consumers are trending / exposure share (Task 12).
+#[allow(dead_code)]
+pub fn snapshot_exposures(
+    py: Python<'_>,
+    exposures: &Bound<'_, Exposures>,
+) -> PyResult<Vec<ExposureData>> {
+    let items = clone_items(py, &exposures.borrow().items);
+    Ok(items.iter().map(|e| e.borrow(py).snapshot(py)).collect())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ExposureMetaData>()?;
     m.add_class::<ExposureValues>()?;
+    m.add_class::<Exposure>()?;
+    m.add_class::<Exposures>()?;
     Ok(())
 }
