@@ -626,13 +626,23 @@ class TestPublicApiSurface(unittest.TestCase):
         # import graph doesn't pull it in.)
         import sys
 
-        for name in list(sys.modules):
-            if name == "pyre" or name.startswith("pyre."):
+        saved = {
+            name: mod
+            for name, mod in sys.modules.items()
+            if name == "pyre" or name.startswith("pyre.")
+        }
+        for name in saved:
+            del sys.modules[name]
+        try:
+            import pyre  # noqa: F401
+
+            self.assertNotIn("pyre.io_excel", sys.modules)
+        finally:
+            # Restore the original module objects: a second copy of pyre.enums would
+            # give every later test a different (non-identical) set of enum classes.
+            for name in [n for n in sys.modules if n == "pyre" or n.startswith("pyre.")]:
                 del sys.modules[name]
-
-        import pyre  # noqa: F401
-
-        self.assertNotIn("pyre.io_excel", sys.modules)
+            sys.modules.update(saved)
 
 
 if __name__ == "__main__":

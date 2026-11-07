@@ -96,12 +96,12 @@ class TestRIContract(unittest.TestCase):
         self.contract = RIContract(contract_meta_data=self.metadata, layers=self.layers)
 
     def test_contract_metadata(self):
-        self.assertEqual(self.contract._contract_meta_data.contract_id, 101)
+        self.assertEqual(self.contract.contract_meta_data.contract_id, "101")
 
     def test_contract_layers(self):
-        self.assertEqual(len(self.contract._layers), 1)
-        self.assertEqual(self.contract._layers[0].layer_id, 1)
-        self.assertEqual(self.contract._layers[0].layer_name, "Layer 1")
+        self.assertEqual(len(self.contract.layers), 1)
+        self.assertEqual(self.contract.layers[0].layer_id, 1)
+        self.assertEqual(self.contract.layers[0].layer_name, "Layer 1")
 
 
 class TestSurplusShareCalculation(unittest.TestCase):

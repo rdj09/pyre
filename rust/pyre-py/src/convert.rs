@@ -3,9 +3,8 @@
 //!
 //! Python modules are imported lazily and cached in a `GILOnceCell`, so
 //! `pyre._core` can be imported by `pyre/__init__.py` without a circular import.
-#![allow(dead_code)]
 
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::GILOnceCell;
 use pyo3::types::PyType;
@@ -57,4 +56,22 @@ pub fn pyre_exc(py: Python<'_>, cls: &str, message: &str, id: Option<&str>) -> P
         Ok(PyErr::from_value(inst))
     };
     build().unwrap_or_else(|e| e)
+}
+
+/// Convert a Python enum member to its Rust mirror via the member name.
+pub fn enum_from_obj<T>(
+    obj: &Bound<'_, PyAny>,
+    enum_cls: &str,
+    from_name: fn(&str) -> Option<T>,
+) -> PyResult<T> {
+    let name = enum_to_name(obj, enum_cls)?;
+    from_name(&name)
+        .ok_or_else(|| PyTypeError::new_err(format!("unsupported {enum_cls} member {name}")))
+}
+
+/// Map a pure-Rust kernel error to the Python exception it must raise.
+pub fn core_err(e: pyre_core::CoreError) -> PyErr {
+    match e {
+        pyre_core::CoreError::MissingSumInsured { .. } => PyValueError::new_err(e.to_string()),
+    }
 }

@@ -1,5 +1,4 @@
 import contextlib
-import dataclasses
 import pickle
 import sqlite3
 from dataclasses import dataclass
@@ -380,14 +379,14 @@ def diff_versions(path: Path, version_id_old: int, version_id_new: int) -> Versi
     for layer_id in sorted(layers_old.keys() & layers_new.keys()):
         layer_old = layers_old[layer_id]
         layer_new = layers_new[layer_id]
-        for field in dataclasses.fields(RILayer):
-            old_value = getattr(layer_old, field.name)
-            new_value = getattr(layer_new, field.name)
+        for field_name in RILayer.field_names():
+            old_value = getattr(layer_old, field_name)
+            new_value = getattr(layer_new, field_name)
             if old_value != new_value:
                 layer_changes.append(
                     LayerFieldChange(
                         layer_id=layer_id,
-                        field=field.name,
+                        field=field_name,
                         old_value=old_value,
                         new_value=new_value,
                     )
