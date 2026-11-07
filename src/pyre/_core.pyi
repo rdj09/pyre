@@ -9,9 +9,11 @@ def surplus_share_calculation(
 
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import date
-from typing import Any, Optional, Self, overload
+from typing import Any, Optional, overload
 
-from .enums import ClaimTriggerBasis, ClaimYearType, ContractType, IndexationClauseType
+from typing_extensions import Self
+
+from .enums import ExposureBasis, ClaimTriggerBasis, ClaimYearType, ContractType, IndexationClauseType
 
 class RILayer:
     layer_id: int
@@ -223,6 +225,51 @@ class Claims:
     def development_periods(self) -> list[list[int]]: ...
     @property
     def currencies(self) -> set[str]: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+class ExposureMetaData:
+    exposure_id: str
+    exposure_name: str
+    exposure_period_start: date
+    exposure_period_end: date
+    currency: str
+    aggregate: bool
+    line_of_business: Optional[str]
+    stacking_id: Optional[str]
+    exposure_type: Optional[ExposureBasis]
+    location: Optional[str]
+    peril: Optional[str]
+    occupancy: Optional[str]
+    def __init__(
+        self,
+        exposure_id: str,
+        exposure_name: str,
+        exposure_period_start: date,
+        exposure_period_end: date,
+        currency: str,
+        aggregate: bool = False,
+        line_of_business: Optional[str] = None,
+        stacking_id: Optional[str] = None,
+        exposure_type: Optional[ExposureBasis] = ...,
+        location: Optional[str] = None,
+        peril: Optional[str] = None,
+        occupancy: Optional[str] = None,
+    ) -> None: ...
+    @property
+    def exposure_term_length_days(self) -> int: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+class ExposureValues:
+    exposure_value: float
+    attachment_point: float
+    limit: float
+    def __init__(self, exposure_value: float, attachment_point: float, limit: float) -> None: ...
     def to_dict(self) -> dict[str, Any]: ...
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Self: ...

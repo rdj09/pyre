@@ -60,6 +60,10 @@ name_enum!(
     ClaimTriggerBasis { Lod => "LOD", Rad => "RAD", Cmb => "CMB" }
 );
 name_enum!(
+    /// Mirrors `pyre.enums.ExposureBasis`.
+    ExposureBasis { Earned => "EARNED", Written => "WRITTEN" }
+);
+name_enum!(
     /// Mirrors `pyre.enums.IndexationClauseType`.
     IndexationClauseType { FullIndexation => "FULL_INDEXATION", Fic => "FIC", Sic => "SIC" }
 );

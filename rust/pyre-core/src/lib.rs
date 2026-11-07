@@ -2,6 +2,7 @@
 //! `pyre-py` crate wraps this for Python as `pyre._core`.
 
 pub mod claims;
+pub mod exposures;
 pub mod treaty;
 
 use std::fmt;
