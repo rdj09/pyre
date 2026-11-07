@@ -5,9 +5,10 @@ from datetime import date
 
 from pyre._core import ClaimDevelopmentHistory as CoreHistory
 from pyre._core import ClaimsMetaData as CoreMeta
-from pyre.claims.claims import ClaimDevelopmentHistory, ClaimsMetaData
+from pyre._core import Claim as CoreClaim
+from pyre._core import Claims as CoreClaims
+from pyre.claims.claims import Claim, ClaimDevelopmentHistory, Claims, ClaimsMetaData
 from pyre.enums import ClaimYearType
-from pyre.exceptions.exceptions import ClaimsException
 
 
 def make_meta(**over):
@@ -175,11 +176,144 @@ class TestClaimsMetaDataCore(unittest.TestCase):
         self.assertEqual(pickle.loads(pickle.dumps(m)), m)
         self.assertEqual(copy.deepcopy(m), m)
 
-    def test_claims_exception_branch_message(self):
-        # Unreachable via the public API; just confirm the exception class is importable
-        # and carries the message used by the Rust fallback.
-        e = ClaimsException("Required date missing from data", "C1")
-        self.assertEqual(e.message, "Required date missing from data")
+
+class TestClaimAndClaims(unittest.TestCase):
+    def hist(self):
+        return ClaimDevelopmentHistory([12, 24], [50.0, 120.0], [80.0, 150.0])
+
+    def test_is_rust_class(self):
+        self.assertIs(Claim, CoreClaim)
+        self.assertIs(Claims, CoreClaims)
+        self.assertEqual(Claim.__module__, "pyre.claims.claims")
+
+    def test_meta_identity_and_live_edit_before_first_access(self):
+        meta = make_meta(contract_limit=100.0)
+        h = self.hist()
+        c = Claim(claims_meta_data=meta, claims_development_history=h)
+        self.assertIs(c.claims_meta_data, meta)
+        meta.contract_limit = 60.0
+        self.assertEqual(c.capped_claim_development_history.cumulative_dev_paid, [50.0, 60.0])
+        # cache: later edits do not invalidate
+        meta.contract_limit = 10.0
+        self.assertEqual(c.capped_claim_development_history.cumulative_dev_paid, [50.0, 60.0])
+        self.assertIs(c.capped_claim_development_history, c.capped_claim_development_history)
+        with self.assertRaises(AttributeError):
+            c.claims_meta_data = meta
+
+    def test_uncapped_and_capped_values(self):
+        meta = make_meta(contract_limit=100.0, contract_deductible=20.0)
+        c = Claim(meta, self.hist())
+        self.assertEqual(c.uncapped_claim_development_history.cumulative_dev_paid, [30.0, 100.0])
+        self.assertEqual(c.uncapped_claim_development_history.cumulative_dev_incurred, [60.0, 130.0])
+        self.assertEqual(c.capped_claim_development_history.cumulative_dev_incurred, [60.0, 100.0])
+        self.assertEqual(c.capped_claim_development_history.development_months, [12, 24])
+        xs = Claim(make_meta(contract_limit=1e9, contract_deductible=20.0,
+                             claim_in_xs_of_deductible=True), self.hist())
+        self.assertEqual(xs.uncapped_claim_development_history.cumulative_dev_paid, [50.0, 120.0])
+
+    def test_repr(self):
+        c = Claim(make_meta(contract_limit=100.0, loss_date=date(2021, 5, 1)), self.hist())
+        self.assertEqual(
+            repr(c),
+            "claim_id=C1,modelling_year=2021,latest_incurred=150.0,latest_capped_incurred=100.0",
+        )
+
+    def test_wrong_types_and_identity_eq(self):
+        with self.assertRaises(TypeError):
+            Claim("x", self.hist())
+        with self.assertRaises(TypeError):
+            Claim(make_meta(), "x")
+        c = Claim(make_meta(), self.hist())
+        d = Claim(make_meta(), self.hist())
+        self.assertNotEqual(c, d)
+        self.assertEqual(c, c)
+
+    def test_live_edit_through_container_and_shared_meta(self):
+        meta = make_meta(contract_limit=100.0)
+        c1 = Claim(meta, self.hist())
+        c2 = Claim(meta, self.hist())
+        claims = Claims([c1, c2])
+        claims[0].claims_meta_data.contract_limit = 5.0
+        self.assertEqual(claims[1].claims_meta_data.contract_limit, 5.0)
+        self.assertEqual(meta.contract_limit, 5.0)
+        self.assertIs(claims[0], c1)
+        self.assertEqual(claims[0].capped_claim_development_history.latest_paid, 5.0)
+
+    def test_subclass_identity_through_container(self):
+        class MyClaim(Claim):
+            pass
+
+        class MyClaims(Claims):
+            pass
+
+        c1, c2, c3 = (MyClaim(make_meta(claim_id=f"C{i}"), self.hist()) for i in range(3))
+        cs = MyClaims([c1, c2, c3])
+        self.assertIs(type(cs[0:2]), MyClaims)
+        self.assertEqual(len(cs[0:2]), 2)
+        self.assertIs(type(cs[0]), MyClaim)
+        self.assertIs(cs[0], c1)
+        self.assertEqual(list(cs), [c1, c2, c3])
+        self.assertTrue(all(a is b for a, b in zip(cs, [c1, c2, c3])))
+        self.assertIs(cs[::-1][0], c3)
+
+    def test_negative_index_and_out_of_range(self):
+        c1, c2 = Claim(make_meta(), self.hist()), Claim(make_meta(claim_id="C2"), self.hist())
+        cs = Claims([c1, c2])
+        self.assertIs(cs[-1], c2)
+        self.assertIs(cs[-2], c1)
+        with self.assertRaises(IndexError):
+            cs[2]
+        with self.assertRaises(IndexError):
+            cs[-3]
+        self.assertEqual(len(cs[5:]), 0)
+
+    def test_append_len_iter_repr_setter(self):
+        c1 = Claim(make_meta(loss_date=date(2020, 1, 1)), self.hist())
+        cs = Claims([])
+        self.assertEqual(len(cs), 0)
+        self.assertEqual(repr(cs), "Claims([])")
+        cs.append(c1)
+        self.assertEqual(len(cs), 1)
+        self.assertEqual(repr(cs), f"Claims([{c1!r}])")
+        with self.assertRaises(TypeError):
+            cs.append("nope")
+        c2 = Claim(make_meta(claim_id="C2"), self.hist())
+        cs.claims = [c2]
+        self.assertIs(cs.claims[0], c2)
+        self.assertEqual(len(cs), 1)
+        with self.assertRaises(TypeError):
+            Claims(["x"])
+
+    def test_aggregates(self):
+        a = Claim(make_meta(loss_date=date(2021, 1, 1), currency="GBP"), self.hist())
+        b = Claim(make_meta(loss_date=date(2019, 1, 1), currency="USD"),
+                  ClaimDevelopmentHistory([6, 12], [1.0, 2.0], [1.0, 2.0]))
+        c = Claim(make_meta(loss_date=date(2021, 6, 1), currency="GBP"), self.hist())
+        cs = Claims([a, b, c])
+        self.assertEqual(cs.modelling_years, [2019, 2021])
+        self.assertEqual(cs.development_periods, [[6, 12], [12, 24]])
+        self.assertEqual(cs.currencies, {"GBP", "USD"})
+        self.assertIsInstance(cs.currencies, set)
+
+    def test_dict_pickle_deepcopy(self):
+        meta = make_meta(contract_limit=100.0, claim_year_basis=ClaimYearType.REPORTED_YEAR)
+        c = Claim(meta, self.hist())
+        d = c.to_dict()
+        self.assertEqual(list(d), ["claims_meta_data", "claims_development_history"])
+        self.assertEqual(d["claims_meta_data"], meta.to_dict())
+        # raw (uncapped-by-limit) history is serialised
+        self.assertEqual(d["claims_development_history"]["cumulative_dev_paid"], [50.0, 120.0])
+        c2 = Claim.from_dict(d)
+        self.assertEqual(c2.claims_meta_data, meta)
+        cs = Claims([c, Claim(make_meta(claim_id="C2"), self.hist())])
+        cd = cs.to_dict()
+        self.assertEqual(list(cd), ["claims"])
+        self.assertEqual(len(cd["claims"]), 2)
+        for obj in (cs, c):
+            for clone in (pickle.loads(pickle.dumps(obj)), copy.deepcopy(obj)):
+                self.assertEqual(clone.to_dict(), obj.to_dict())
+        self.assertEqual(Claims([]).to_dict(), {"claims": []})
+        self.assertEqual(len(Claims.from_dict({"claims": []})), 0)
 
 
 if __name__ == "__main__":

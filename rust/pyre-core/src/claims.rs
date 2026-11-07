@@ -107,6 +107,63 @@ impl ClaimMeta {
     }
 }
 
+/// Plain-data snapshot of one claim, taken under the GIL so kernels can run without it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaimData {
+    pub claim_id: String,
+    pub currency: String,
+    pub modelling_year: i32,
+    /// After deductible, before the contract limit.
+    pub uncapped: DevHistory,
+    /// After deductible and contract limit.
+    pub capped: DevHistory,
+}
+
+/// Python `max(x, 0.0)` (returns `x` unless `0.0 > x`, so NaN passes through).
+pub fn py_max0(x: f64) -> f64 {
+    if 0.0 > x {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// Python `min(x, limit)` (returns `limit` only if `limit < x`).
+pub fn py_min(x: f64, limit: f64) -> f64 {
+    if limit < x {
+        limit
+    } else {
+        x
+    }
+}
+
+impl DevHistory {
+    /// Uncapped history: deductible removed unless the claim is already in excess of it.
+    pub fn uncapped(&self, deductible: f64, in_xs: bool) -> DevHistory {
+        if in_xs {
+            return self.clone();
+        }
+        DevHistory {
+            months: self.months.clone(),
+            paid: self.paid.iter().map(|&p| py_max0(p - deductible)).collect(),
+            incurred: self
+                .incurred
+                .iter()
+                .map(|&i| py_max0(i - deductible))
+                .collect(),
+        }
+    }
+
+    /// Cap every value at `limit`.
+    pub fn capped(&self, limit: f64) -> DevHistory {
+        DevHistory {
+            months: self.months.clone(),
+            paid: self.paid.iter().map(|&p| py_min(p, limit)).collect(),
+            incurred: self.incurred.iter().map(|&i| py_min(i, limit)).collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +202,15 @@ mod tests {
         // payments 10 @1, 20 @2 => 50/30
         assert!((x.mean_payment_duration().unwrap().unwrap() - 50.0 / 30.0).abs() < 1e-12);
         assert_eq!(h(&[], &[], &[]).mean_payment_duration(), Ok(None));
+    }
+
+    #[test]
+    fn uncapped_and_capped() {
+        let x = h(&[1, 2], &[50.0, 120.0], &[80.0, 150.0]);
+        let u = x.uncapped(20.0, false);
+        assert_eq!(u.paid, vec![30.0, 100.0]);
+        assert_eq!(u.capped(100.0).incurred, vec![60.0, 100.0]);
+        assert_eq!(x.uncapped(20.0, true), x);
+        assert!(py_max0(f64::NAN).is_nan());
     }
 }

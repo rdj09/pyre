@@ -1,10 +1,10 @@
-//! Bindings for `ClaimDevelopmentHistory` and `ClaimsMetaData`.
+//! Bindings for `ClaimDevelopmentHistory`, `ClaimsMetaData`, `Claim` and `Claims`.
 use chrono::NaiveDate;
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple, PyType};
-use pyre_core::claims::{ClaimMeta, DevError, DevHistory};
+use pyo3::types::{PyDict, PyList, PySet, PySlice, PyTuple, PyType};
+use pyre_core::claims::{ClaimData, ClaimMeta, DevError, DevHistory};
 use pyre_core::treaty::ClaimYearType;
 
 use crate::convert::{enum_from_obj, name_to_enum, pyre_exc};
@@ -389,8 +389,319 @@ impl ClaimsMetaData {
     }
 }
 
+// ---- Claim -------------------------------------------------------------------------------
+
+/// A claim: shared (not copied) metadata and development history, plus lazily
+/// computed, cached uncapped/capped histories.
+#[pyclass(module = "pyre.claims.claims", subclass)]
+pub struct Claim {
+    meta: Py<ClaimsMetaData>,
+    history: Py<ClaimDevelopmentHistory>,
+    uncapped: Option<Py<ClaimDevelopmentHistory>>,
+    capped: Option<Py<ClaimDevelopmentHistory>>,
+}
+
+fn new_history(py: Python<'_>, inner: DevHistory) -> PyResult<Py<ClaimDevelopmentHistory>> {
+    Py::new(py, ClaimDevelopmentHistory { inner })
+}
+
+impl Claim {
+    /// Computed from the CURRENT meta values on first access, then cached for good.
+    fn uncapped_history(&mut self, py: Python<'_>) -> PyResult<Py<ClaimDevelopmentHistory>> {
+        if self.uncapped.is_none() {
+            let computed = {
+                let meta = self.meta.borrow(py);
+                let hist = self.history.borrow(py);
+                hist.inner.uncapped(
+                    meta.inner.contract_deductible,
+                    meta.inner.claim_in_xs_of_deductible,
+                )
+            };
+            self.uncapped = Some(new_history(py, computed)?);
+        }
+        Ok(self.uncapped.as_ref().expect("just set").clone_ref(py))
+    }
+
+    fn capped_history(&mut self, py: Python<'_>) -> PyResult<Py<ClaimDevelopmentHistory>> {
+        if self.capped.is_none() {
+            let uncapped = self.uncapped_history(py)?;
+            let limit = self.meta.borrow(py).inner.contract_limit;
+            let computed = uncapped.borrow(py).inner.capped(limit);
+            self.capped = Some(new_history(py, computed)?);
+        }
+        Ok(self.capped.as_ref().expect("just set").clone_ref(py))
+    }
+
+    fn snapshot(&mut self, py: Python<'_>) -> PyResult<ClaimData> {
+        let modelling_year = self.meta.borrow(py).modelling_year(py)?;
+        let uncapped = self.uncapped_history(py)?.borrow(py).inner.clone();
+        let capped = self.capped_history(py)?.borrow(py).inner.clone();
+        let meta = self.meta.borrow(py);
+        Ok(ClaimData {
+            claim_id: meta.inner.claim_id.clone(),
+            currency: meta.inner.currency.clone(),
+            modelling_year,
+            uncapped,
+            capped,
+        })
+    }
+}
+
+#[pymethods]
+impl Claim {
+    #[new]
+    #[pyo3(signature = (claims_meta_data, claims_development_history))]
+    fn new(
+        claims_meta_data: Py<ClaimsMetaData>,
+        claims_development_history: Py<ClaimDevelopmentHistory>,
+    ) -> Self {
+        Claim {
+            meta: claims_meta_data,
+            history: claims_development_history,
+            uncapped: None,
+            capped: None,
+        }
+    }
+
+    #[getter]
+    fn claims_meta_data(&self, py: Python<'_>) -> Py<ClaimsMetaData> {
+        self.meta.clone_ref(py)
+    }
+
+    #[getter]
+    fn uncapped_claim_development_history(
+        &mut self,
+        py: Python<'_>,
+    ) -> PyResult<Py<ClaimDevelopmentHistory>> {
+        self.uncapped_history(py)
+    }
+
+    #[getter]
+    fn capped_claim_development_history(
+        &mut self,
+        py: Python<'_>,
+    ) -> PyResult<Py<ClaimDevelopmentHistory>> {
+        self.capped_history(py)
+    }
+
+    fn __repr__(&mut self, py: Python<'_>) -> PyResult<String> {
+        let (claim_id, year) = {
+            let meta = self.meta.borrow(py);
+            (meta.inner.claim_id.clone(), meta.modelling_year(py)?)
+        };
+        let latest = self.history.borrow(py).inner.latest_incurred();
+        let capped = self.capped_history(py)?.borrow(py).inner.latest_incurred();
+        let f = |x: f64| -> PyResult<String> { x.into_pyobject(py)?.str()?.extract() };
+        Ok(format!(
+            "claim_id={claim_id},modelling_year={year},latest_incurred={},latest_capped_incurred={}",
+            f(latest)?,
+            f(capped)?
+        ))
+    }
+
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        d.set_item(
+            "claims_meta_data",
+            self.meta.bind(py).call_method0("to_dict")?,
+        )?;
+        d.set_item(
+            "claims_development_history",
+            self.history.bind(py).call_method0("to_dict")?,
+        )?;
+        Ok(d)
+    }
+
+    #[classmethod]
+    fn from_dict<'py>(
+        cls: &Bound<'py, PyType>,
+        d: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        let key = |k: &str| -> PyResult<Bound<'py, PyAny>> {
+            d.get_item(k)?
+                .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(k.to_string()))
+        };
+        let meta = py
+            .get_type::<ClaimsMetaData>()
+            .call_method1("from_dict", (key("claims_meta_data")?,))?;
+        let hist = py
+            .get_type::<ClaimDevelopmentHistory>()
+            .call_method1("from_dict", (key("claims_development_history")?,))?;
+        cls.call1((meta, hist))
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        reduce(slf.as_any())
+    }
+}
+
+// ---- Claims ------------------------------------------------------------------------------
+
+/// Ordered container of `Claim` objects. The original (possibly subclassed) objects
+/// are stored and returned, never copies.
+#[pyclass(module = "pyre.claims.claims", subclass)]
+pub struct Claims {
+    items: Vec<Py<Claim>>,
+}
+
+#[pymethods]
+impl Claims {
+    #[new]
+    #[pyo3(signature = (claims))]
+    fn new(claims: Vec<Py<Claim>>) -> Self {
+        Claims { items: claims }
+    }
+
+    #[getter]
+    fn claims<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        PyList::new(py, self.items.iter().map(|c| c.clone_ref(py)))
+    }
+
+    #[setter]
+    fn set_claims(&mut self, value: Vec<Py<Claim>>) {
+        self.items = value;
+    }
+
+    fn append(&mut self, claim: Py<Claim>) {
+        self.items.push(claim);
+    }
+
+    fn __len__(&self) -> usize {
+        self.items.len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.claims(py)?.call_method0("__iter__")
+    }
+
+    fn __getitem__<'py>(slf: &Bound<'py, Self>, index: &Bound<'py, PyAny>) -> PyResult<PyObject> {
+        let py = slf.py();
+        let len = slf.borrow().items.len();
+        if let Ok(slice) = index.downcast::<PySlice>() {
+            let ix = slice.indices(len as isize)?;
+            let picked = PyList::empty(py);
+            {
+                let this = slf.borrow();
+                let mut i = ix.start;
+                for _ in 0..ix.slicelength {
+                    picked.append(this.items[i as usize].clone_ref(py))?;
+                    i += ix.step;
+                }
+            }
+            return Ok(slf.get_type().call1((picked,))?.unbind());
+        }
+        let i: isize = index.extract().map_err(|_| {
+            pyo3::exceptions::PyTypeError::new_err(format!(
+                "indices must be integers or slices, not {}",
+                index
+                    .get_type()
+                    .name()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
+            ))
+        })?;
+        let j = if i < 0 { i + len as isize } else { i };
+        if j < 0 || j >= len as isize {
+            return Err(PyIndexError::new_err("list index out of range"));
+        }
+        Ok(slf.borrow().items[j as usize].clone_ref(py).into_any())
+    }
+
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        let py = slf.py();
+        let list = slf.borrow().claims(py)?;
+        let name: String = slf.get_type().getattr("__name__")?.extract()?;
+        Ok(format!("{name}({})", list.repr()?))
+    }
+
+    #[getter]
+    fn modelling_years(&self, py: Python<'_>) -> PyResult<Vec<i32>> {
+        let mut years = Vec::with_capacity(self.items.len());
+        for c in &self.items {
+            let meta = c.borrow(py).meta.clone_ref(py);
+            years.push(meta.borrow(py).modelling_year(py)?);
+        }
+        years.sort_unstable();
+        years.dedup();
+        Ok(years)
+    }
+
+    #[getter]
+    fn development_periods(&self, py: Python<'_>) -> PyResult<Vec<Vec<i64>>> {
+        let mut periods = Vec::with_capacity(self.items.len());
+        for c in &self.items {
+            let capped = c.borrow_mut(py).capped_history(py)?;
+            periods.push(capped.borrow(py).inner.months.clone());
+        }
+        periods.sort();
+        periods.dedup();
+        Ok(periods)
+    }
+
+    #[getter]
+    fn currencies<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+        let set = PySet::empty(py)?;
+        for c in &self.items {
+            let meta = c.borrow(py).meta.clone_ref(py);
+            set.add(meta.borrow(py).inner.currency.clone())?;
+        }
+        Ok(set)
+    }
+
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        let list = PyList::empty(py);
+        for c in &self.items {
+            list.append(c.bind(py).call_method0("to_dict")?)?;
+        }
+        d.set_item("claims", list)?;
+        Ok(d)
+    }
+
+    #[classmethod]
+    fn from_dict<'py>(
+        cls: &Bound<'py, PyType>,
+        d: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        let claim_cls = py.get_type::<Claim>();
+        let out = PyList::empty(py);
+        let items = d
+            .get_item("claims")?
+            .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("claims"))?;
+        for item in items.try_iter()? {
+            out.append(claim_cls.call_method1("from_dict", (item?,))?)?;
+        }
+        cls.call1((out,))
+    }
+
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        reduce(slf.as_any())
+    }
+}
+
+/// Snapshot every claim into plain Rust data (forcing the capped/uncapped caches),
+/// so kernels can then run without the GIL.
+// Not yet called: first consumers are Triangle.from_claims / bulk layering (Task 10).
+#[allow(dead_code)]
+pub fn snapshot_claims(py: Python<'_>, claims: &Bound<'_, Claims>) -> PyResult<Vec<ClaimData>> {
+    let items: Vec<Py<Claim>> = claims
+        .borrow()
+        .items
+        .iter()
+        .map(|c| c.clone_ref(py))
+        .collect();
+    items
+        .iter()
+        .map(|c| c.borrow_mut(py).snapshot(py))
+        .collect()
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ClaimDevelopmentHistory>()?;
     m.add_class::<ClaimsMetaData>()?;
+    m.add_class::<Claim>()?;
+    m.add_class::<Claims>()?;
     Ok(())
 }
