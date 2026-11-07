@@ -1,3 +1,4 @@
+from .__about__ import __version__
 from .claims import (
     Claim,
     ClaimDevelopmentHistory,
@@ -37,6 +38,7 @@ from .treaty import (
 )
 
 __all__ = [
+    "__version__",
     # Claims
     "Claim",
     "ClaimDevelopmentHistory",

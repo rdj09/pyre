@@ -12,6 +12,12 @@ class TestImportPaths(unittest.TestCase):
         self.assertEqual(pyre._core.__version__, pyre.__about__.__version__)
         self.assertEqual(pyre._core.__version__, "0.0.1")
 
+    def test_pyre_exports_version(self):
+        import pyre
+
+        self.assertEqual(pyre.__version__, "0.0.1")
+        self.assertIn("__version__", pyre.__all__)
+
     def test_no_tests_import_via_src_prefix(self):
         offenders = []
         for path in Path(__file__).parent.rglob("*.py"):
