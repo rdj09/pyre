@@ -23,6 +23,17 @@ class TestClaimDevelopmentHistoryCore(unittest.TestCase):
         self.assertIs(ClaimsMetaData, CoreMeta)
         self.assertEqual(ClaimDevelopmentHistory.__module__, "pyre.claims.claims")
 
+    def test_claim_id_int_coerced_to_str_and_bool_rejected(self):
+        m = make_meta(claim_id=42)
+        self.assertEqual(m.claim_id, "42")
+        m.claim_id = 43
+        self.assertEqual(m.claim_id, "43")
+        with self.assertRaises(TypeError):
+            make_meta(claim_id=True)
+        with self.assertRaises(TypeError):
+            m.claim_id = False
+        self.assertEqual(m.claim_id, "43")
+
     def test_list_getters_return_copies_and_assignment_persists(self):
         h = ClaimDevelopmentHistory([1, 2], [1.0, 2.0], [3.0, 4.0])
         h.cumulative_dev_paid.append(99.0)

@@ -169,7 +169,7 @@ class ClaimsMetaData:
     status: Optional[str]
     def __init__(
         self,
-        claim_id: str,
+        claim_id: str | int,
         currency: str,
         contract_limit: float = 0.0,
         contract_deductible: float = 0.0,
@@ -247,7 +247,7 @@ class ExposureMetaData:
     occupancy: Optional[str]
     def __init__(
         self,
-        exposure_id: str,
+        exposure_id: str | int,
         exposure_name: str,
         exposure_period_start: date,
         exposure_period_end: date,

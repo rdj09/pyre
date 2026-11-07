@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use pyre_core::treaty::{self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec};
 
-use crate::convert::{core_err, enum_from_obj, name_to_enum, pyre_exc};
+use crate::convert::{core_err, enum_from_obj, name_to_enum, pyre_exc, IdStr};
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const LAYER_FIELDS: [&str; 18] = [
@@ -70,21 +70,6 @@ fn surplus_share_calculation(
 }
 
 // ---- argument extraction helpers -------------------------------------------------------
-
-/// `contract_id`: a `str`, or an `int` stored as its decimal string.
-struct IdStr(String);
-
-impl<'py> FromPyObject<'py> for IdStr {
-    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
-        if ob.is_instance_of::<PyString>() {
-            Ok(IdStr(ob.extract()?))
-        } else if ob.is_instance_of::<PyInt>() {
-            Ok(IdStr(ob.str()?.extract()?))
-        } else {
-            Err(PyTypeError::new_err("contract_id must be a str or int"))
-        }
-    }
-}
 
 /// `dict[int, float]`; int or numeric-string keys, insertion order kept.
 struct IntKeyed(Vec<(i64, f64)>);

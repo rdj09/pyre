@@ -45,6 +45,16 @@ class TestTreatyCore(unittest.TestCase):
     def test_contract_id_int_coerced_to_str(self):
         self.assertEqual(make_meta(contract_id=101).contract_id, "101")
 
+    def test_contract_id_int_setter_and_bool_rejected(self):
+        m = make_meta()
+        m.contract_id = 7
+        self.assertEqual(m.contract_id, "7")
+        with self.assertRaises(TypeError):
+            make_meta(contract_id=True)
+        with self.assertRaises(TypeError):
+            m.contract_id = False
+        self.assertEqual(m.contract_id, "7")
+
     def test_reinstatement_cost_keys_coerced(self):
         self.assertEqual(make_layer(reinstatement_cost={"1": 1.0}).reinstatement_cost, {1: 1.0})
 

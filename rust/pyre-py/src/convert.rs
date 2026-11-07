@@ -7,7 +7,7 @@
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyType;
+use pyo3::types::{PyBool, PyInt, PyString, PyType};
 
 const ENUMS_MODULE: &str = "pyre.enums";
 const EXCEPTIONS_MODULE: &str = "pyre.exceptions.exceptions";
@@ -56,6 +56,25 @@ pub fn enum_from_obj<T>(
     let name = enum_to_name(obj, enum_cls)?;
     from_name(&name)
         .ok_or_else(|| PyTypeError::new_err(format!("unsupported {enum_cls} member {name}")))
+}
+
+/// An id field (`claim_id`, `exposure_id`, `contract_id`): a `str`, or an `int` stored
+/// as its decimal string. `bool` is rejected even though it subclasses `int`.
+pub struct IdStr(pub String);
+
+impl<'py> FromPyObject<'py> for IdStr {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if ob.is_instance_of::<PyString>() {
+            Ok(IdStr(ob.extract()?))
+        } else if ob.is_instance_of::<PyInt>() && !ob.is_instance_of::<PyBool>() {
+            Ok(IdStr(ob.str()?.extract()?))
+        } else {
+            Err(PyTypeError::new_err(format!(
+                "id must be a str or int, got {}",
+                ob.get_type().name()?
+            )))
+        }
+    }
 }
 
 /// Map a pure-Rust kernel error to the Python exception it must raise.

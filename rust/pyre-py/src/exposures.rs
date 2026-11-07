@@ -8,7 +8,7 @@ use pyre_core::exposures::{check_period, check_values, earned_pct, written_value
 use pyre_core::treaty::ExposureBasis;
 
 use crate::container::{self, clone_items};
-use crate::convert::{enum_from_obj, name_to_enum};
+use crate::convert::{enum_from_obj, name_to_enum, IdStr};
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const META_FIELDS: [&str; 12] = [
@@ -72,7 +72,7 @@ impl ExposureMetaData {
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        exposure_id: String,
+        exposure_id: IdStr,
         exposure_name: String,
         exposure_period_start: NaiveDate,
         exposure_period_end: NaiveDate,
@@ -95,7 +95,7 @@ impl ExposureMetaData {
         };
         Ok(ExposureMetaData {
             inner: ExposureMeta {
-                exposure_id,
+                exposure_id: exposure_id.0,
                 exposure_name,
                 exposure_period_start,
                 exposure_period_end,
@@ -116,8 +116,8 @@ impl ExposureMetaData {
         self.inner.exposure_id.clone()
     }
     #[setter]
-    fn set_exposure_id(&mut self, v: String) {
-        self.inner.exposure_id = v;
+    fn set_exposure_id(&mut self, v: IdStr) {
+        self.inner.exposure_id = v.0;
     }
 
     #[getter]

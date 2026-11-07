@@ -8,7 +8,7 @@ use pyre_core::claims::{ClaimData, ClaimMeta, DevError, DevHistory};
 use pyre_core::treaty::ClaimYearType;
 
 use crate::container::{self, clone_items};
-use crate::convert::{enum_from_obj, name_to_enum, pyre_exc};
+use crate::convert::{enum_from_obj, name_to_enum, pyre_exc, IdStr};
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
 
 const HISTORY_FIELDS: [&str; 3] = [
@@ -202,7 +202,7 @@ impl ClaimsMetaData {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        claim_id: String,
+        claim_id: IdStr,
         currency: String,
         contract_limit: f64,
         contract_deductible: f64,
@@ -220,7 +220,7 @@ impl ClaimsMetaData {
         };
         Ok(ClaimsMetaData {
             inner: ClaimMeta {
-                claim_id,
+                claim_id: claim_id.0,
                 currency,
                 contract_limit,
                 contract_deductible,
@@ -240,8 +240,8 @@ impl ClaimsMetaData {
         self.inner.claim_id.clone()
     }
     #[setter]
-    fn set_claim_id(&mut self, v: String) {
-        self.inner.claim_id = v;
+    fn set_claim_id(&mut self, v: IdStr) {
+        self.inner.claim_id = v.0;
     }
 
     #[getter]

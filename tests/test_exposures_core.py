@@ -29,6 +29,17 @@ class TestExposureMetaData(unittest.TestCase):
         self.assertIs(m.exposure_type, ExposureBasis.EARNED)
         self.assertEqual(m.exposure_term_length_days, 365)
 
+    def test_exposure_id_int_coerced_to_str_and_bool_rejected(self):
+        m = make_meta(exposure_id=5)
+        self.assertEqual(m.exposure_id, "5")
+        m.exposure_id = 6
+        self.assertEqual(m.exposure_id, "6")
+        with self.assertRaises(TypeError):
+            make_meta(exposure_id=True)
+        with self.assertRaises(TypeError):
+            m.exposure_id = False
+        self.assertEqual(m.exposure_id, "6")
+
     def test_construction_date_order(self):
         # Python's dataclass __setattr__ fires before __post_init__, so this is the message.
         with self.assertRaises(ValueError) as cm:
