@@ -1,11 +1,10 @@
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-
 
 from app.main import build_tabs
 from app.service import parse_claims_csv, parse_exposures_csv
 from app.state import WorkbenchState
+from tests.tabulator_edit import browser_edit
 
 DEMO = Path(__file__).resolve().parent.parent / "examples" / "panel_demo"
 TITLES = [
@@ -16,12 +15,6 @@ TITLES = [
 
 def _find(page, name):
     return next(o for o in page.select() if getattr(o, "name", None) == name)
-
-
-def _fire(table, row, column, value):
-    event = SimpleNamespace(row=row, column=column, value=value, old=None)
-    for cb in table._on_edit_callbacks:
-        cb(event)
 
 
 class TestTabWiring(unittest.TestCase):
@@ -39,7 +32,7 @@ class TestTabWiring(unittest.TestCase):
 
     def test_cell_edit_rebuilds_results_and_diagnostics_not_contract(self):
         before = list(self.tabs)
-        _fire(_find(before[0], "Claims data"), 1, "cumulative_paid", 2.0)
+        browser_edit(_find(before[0], "Claims data"), 1, "cumulative_paid", 2.0)
         after = list(self.tabs)
         self.assertEqual(len(after), 6)
         self.assertEqual(list(self.tabs._names), TITLES)
@@ -48,9 +41,11 @@ class TestTabWiring(unittest.TestCase):
         self.assertIsNot(after[2], before[2])
         self.assertIsNot(after[5], before[5])
         self.assertIs(after[3], before[3])
+        self.assertEqual(len(self.state.edit_log), 1)
+        self.assertTrue(self.state.results_stale)
 
     def test_revert_also_rebuilds_contract(self):
-        _fire(_find(self.tabs[0], "Claims data"), 1, "cumulative_paid", 2.0)
+        browser_edit(_find(self.tabs[0], "Claims data"), 1, "cumulative_paid", 2.0)
         before = list(self.tabs)
         _find(before[0], "Revert all edits").clicks += 1
         after = list(self.tabs)

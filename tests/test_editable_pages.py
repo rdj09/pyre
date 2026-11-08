@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 
 import pandas as pd
 
@@ -21,6 +20,7 @@ from app.state import WorkbenchState
 from app.tables import edited_cell_styles
 from pyre import RILayer
 from pyre.treaty import ContractType
+from tests.tabulator_edit import browser_edit
 
 
 def _find(page, attr, value):
@@ -28,12 +28,6 @@ def _find(page, attr, value):
         if getattr(obj, attr, None) == value:
             return obj
     raise AssertionError(f"{attr}={value!r} not found")
-
-
-def _fire(table, row, column, value):
-    event = SimpleNamespace(row=row, column=column, value=value, old=None)
-    for cb in table._on_edit_callbacks:
-        cb(event)
 
 
 def _loaded_state() -> WorkbenchState:
@@ -65,6 +59,81 @@ class TestDataPage(unittest.TestCase):
         pd.testing.assert_frame_equal(claims_table.value, claims_to_frame(state.claims))
         pd.testing.assert_frame_equal(exposures_table.value, exposures_to_frame(state.exposures))
         self.assertIsNotNone(state.original_claims)
+
+    def test_tables_never_share_state_frames(self):
+        state = _loaded_state()
+        page = build_data_loading_page(state)
+        self.assertIsNot(_find(page, "name", "Claims data").value, state.claims_frame)
+        self.assertIsNot(_find(page, "name", "Exposures data").value, state.exposures_frame)
+        _find(page, "name", "Load demo data").clicks += 1
+        self.assertIsNot(_find(page, "name", "Claims data").value, state.claims_frame)
+        self.assertIsNot(_find(page, "name", "Exposures data").value, state.exposures_frame)
+
+    def test_browser_claims_edit_logged_and_applied(self):
+        state = _loaded_state()
+        page = build_data_loading_page(state)
+        table = _find(page, "name", "Claims data")
+        browser_edit(table, 0, "cumulative_incurred", 777.0)
+        self.assertEqual(len(state.edit_log), 1)
+        rec = state.edit_log[0]
+        self.assertEqual(
+            (rec.entity, rec.field, rec.new_value), ("claims", "cumulative_incurred", 777.0)
+        )
+        self.assertEqual(claims_to_frame(state.claims).at[0, "cumulative_incurred"], 777.0)
+        self.assertEqual(state.claims_frame.at[0, "cumulative_incurred"], 777.0)
+        self.assertNotEqual(
+            claims_to_frame(state.original_claims).at[0, "cumulative_incurred"], 777.0
+        )
+        self.assertTrue(state.results_stale)
+        self.assertIsNot(table.value, state.claims_frame)
+        browser_edit(table, 1, "cumulative_paid", 5.0)
+        self.assertEqual(len(state.edit_log), 2)
+        self.assertEqual(claims_to_frame(state.claims).at[1, "cumulative_paid"], 5.0)
+
+    def test_browser_claims_edit_rejected_leaves_state_and_restores_cell(self):
+        state = _loaded_state()
+        page = build_data_loading_page(state)
+        table = _find(page, "name", "Claims data")
+        before = state.claims_frame.copy(deep=True)
+        browser_edit(table, 0, "contract_limit", -1.0)
+        pd.testing.assert_frame_equal(state.claims_frame, before)
+        pd.testing.assert_frame_equal(table.value, before)
+        self.assertEqual(state.edit_log, [])
+        self.assertFalse(state.results_stale)
+
+    def test_browser_exposures_edit_logged_and_applied(self):
+        state = _loaded_state()
+        page = build_data_loading_page(state)
+        table = _find(page, "name", "Exposures data")
+        browser_edit(table, 0, "exposure_value", 4321.0)
+        self.assertEqual(len(state.edit_log), 1)
+        self.assertEqual(state.edit_log[0].entity, "exposures")
+        self.assertEqual(exposures_to_frame(state.exposures).at[0, "exposure_value"], 4321.0)
+        self.assertNotEqual(
+            exposures_to_frame(state.original_exposures).at[0, "exposure_value"], 4321.0
+        )
+        self.assertTrue(state.results_stale)
+        self.assertIsNot(table.value, state.exposures_frame)
+
+    def test_browser_exposures_edit_rejected_leaves_state_and_restores_cell(self):
+        state = _loaded_state()
+        page = build_data_loading_page(state)
+        table = _find(page, "name", "Exposures data")
+        before = state.exposures_frame.copy(deep=True)
+        browser_edit(table, 0, "limit", -5.0)
+        pd.testing.assert_frame_equal(state.exposures_frame, before)
+        pd.testing.assert_frame_equal(table.value, before)
+        self.assertEqual(state.edit_log, [])
+        self.assertFalse(state.results_stale)
+
+    def test_edit_with_mismatched_old_rejected(self):
+        state = _loaded_state()
+        current = float(state.claims_frame.at[0, "cumulative_paid"])
+        err = _handle_claims_edit(state, 0, "cumulative_paid", 5.0, old=current + 1)
+        self.assertIn("out of date", err)
+        self.assertEqual(state.edit_log, [])
+        self.assertIsNone(_handle_claims_edit(state, 0, "cumulative_paid", 5.0, old=current))
+        self.assertEqual(len(state.edit_log), 1)
 
     def test_valid_edit_updates_state(self):
         state = _loaded_state()
@@ -104,7 +173,7 @@ class TestDataPage(unittest.TestCase):
         table = _find(page, "name", "Claims data")
         original = state.claims_frame.copy()
         self.assertFalse(revert.visible)
-        _fire(table, 1, "cumulative_paid", 2.0)
+        browser_edit(table, 1, "cumulative_paid", 2.0)
         self.assertTrue(revert.visible)
         self.assertEqual(calls, [False])
         revert.clicks += 1
@@ -120,12 +189,12 @@ class TestDataPage(unittest.TestCase):
         page = build_data_loading_page(state, on_edit=lambda reverted=False: calls.append(reverted))
         table = _find(page, "name", "Exposures data")
         alert = next(o for o in page if hasattr(o, "alert_type"))
-        _fire(table, 0, "limit", -1.0)
+        browser_edit(table, 0, "limit", -1.0)
         self.assertEqual(alert.alert_type, "danger")
         self.assertIn("limit cannot be negative", alert.object)
         self.assertEqual(calls, [])
         pd.testing.assert_frame_equal(table.value, state.exposures_frame)
-        _fire(table, 0, "limit", 7.0)
+        browser_edit(table, 0, "limit", 7.0)
         self.assertEqual(calls, [False])
         self.assertEqual(table.value.at[0, "limit"], 7.0)
         self.assertEqual(len(state.edit_log), 1)
@@ -182,7 +251,7 @@ class TestLayers(unittest.TestCase):
         calls = []
         page = build_contract_config_page(state, on_edit=lambda reverted=False: calls.append(reverted))
         table = _find(page, "name", "Layers")
-        _fire(table, 0, "layer_name", "Renamed")
+        browser_edit(table, 0, "layer_name", "Renamed")
         self.assertEqual(state.layers[0].layer_name, "Renamed")
         self.assertEqual(table.value.at[0, "layer_name"], "Renamed")
         self.assertEqual(calls, [False])
@@ -191,7 +260,7 @@ class TestLayers(unittest.TestCase):
         state = WorkbenchState(layers=[_layer()])
         page = build_contract_config_page(state)
         table = _find(page, "name", "Layers")
-        _fire(table, 0, "occurrence_limit", 300_000.0)
+        browser_edit(table, 0, "occurrence_limit", 300_000.0)
         _find(page, "name", "Add layer").clicks += 1
         self.assertEqual(len(state.layers), 2)
         added_name = state.layers[1].layer_name
@@ -206,9 +275,9 @@ class TestLayers(unittest.TestCase):
         page = build_contract_config_page(state)
         table = _find(page, "name", "Layers")
         alert = next(o for o in page if hasattr(o, "alert_type"))
-        _fire(table, 0, "layer_id", 9)
+        browser_edit(table, 0, "layer_id", 9)
         self.assertEqual(alert.alert_type, "danger")
-        _fire(table, 0, "occurrence_limit", 250_000.0)
+        browser_edit(table, 0, "occurrence_limit", 250_000.0)
         self.assertEqual(alert.alert_type, "success")
 
     def test_add_layer_not_logged_and_table_refreshes(self):

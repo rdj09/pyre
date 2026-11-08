@@ -33,10 +33,35 @@ DEMO_EXPOSURES_CSV = DEMO_DIR / "exposures_demo.csv"
 _REJECTED = (KeyError, ValueError, TypeError, IndexError)
 
 
-def _handle_claims_edit(state: WorkbenchState, row: int, column: str, value) -> Optional[str]:
+def _out_of_sync(frame: pd.DataFrame, row: int, column: str, old) -> bool:
+    """Cross-check the edit's ``old`` against the state frame (numeric columns only).
+
+    A mismatch means the table was showing something other than the state frame, so the
+    edit must not be applied on top of it. Non-numeric cells are skipped: the frontend's
+    representation of dates/strings is not reliably comparable.
+    """
+    if old is None or column not in frame.columns or not 0 <= row < len(frame):
+        return False
+    if not pd.api.types.is_float_dtype(frame[column]):
+        return False
+    try:
+        old_f = float(old)
+    except (TypeError, ValueError):
+        return False
+    current = float(frame[column].iloc[row])
+    if pd.isna(old_f) and pd.isna(current):
+        return False
+    return old_f != current
+
+
+def _handle_claims_edit(
+    state: WorkbenchState, row: int, column: str, value, old=None
+) -> Optional[str]:
     """Apply a claims cell edit to ``state``; return the rejection message or None."""
     if state.claims_frame is None:
         return "Edit rejected: no claims loaded"
+    if _out_of_sync(state.claims_frame, row, column, old):
+        return "Edit rejected: the table was out of date; it has been refreshed"
     try:
         new_frame, claims, record = apply_claims_edit(state.claims_frame, row, column, value)
     except _REJECTED as exc:
@@ -49,10 +74,14 @@ def _handle_claims_edit(state: WorkbenchState, row: int, column: str, value) -> 
     return None
 
 
-def _handle_exposures_edit(state: WorkbenchState, row: int, column: str, value) -> Optional[str]:
+def _handle_exposures_edit(
+    state: WorkbenchState, row: int, column: str, value, old=None
+) -> Optional[str]:
     """Apply an exposures cell edit to ``state``; return the rejection message or None."""
     if state.exposures_frame is None:
         return "Edit rejected: no exposures loaded"
+    if _out_of_sync(state.exposures_frame, row, column, old):
+        return "Edit rejected: the table was out of date; it has been refreshed"
     try:
         new_frame, exposures, record = apply_exposures_edit(
             state.exposures_frame, row, column, value
@@ -65,6 +94,15 @@ def _handle_exposures_edit(state: WorkbenchState, row: int, column: str, value) 
         state.edit_log.append(record)
         state.results_stale = True
     return None
+
+
+def _table_copy(frame: Optional[pd.DataFrame]) -> pd.DataFrame:
+    """A table's own copy of a state frame.
+
+    Panel writes a frontend edit into ``table.value`` in place *before* ``on_edit`` fires;
+    a table sharing the state frame would make every edit look like a no-op.
+    """
+    return pd.DataFrame() if frame is None else frame.copy(deep=True)
 
 
 def build_data_loading_page(
@@ -86,12 +124,12 @@ def build_data_loading_page(
     )
 
     claims_table = make_table(
-        state.claims_frame if state.claims_frame is not None else pd.DataFrame(),
+        _table_copy(state.claims_frame),
         name="Claims data",
         editable=CLAIMS_EDITABLE,
     )
     exposures_table = make_table(
-        state.exposures_frame if state.exposures_frame is not None else pd.DataFrame(),
+        _table_copy(state.exposures_frame),
         name="Exposures data",
         editable=EXPOSURES_EDITABLE,
     )
@@ -100,9 +138,9 @@ def build_data_loading_page(
 
     def _refresh_tables():
         if state.claims_frame is not None:
-            claims_table.value = state.claims_frame
+            claims_table.value = _table_copy(state.claims_frame)
         if state.exposures_frame is not None:
-            exposures_table.value = state.exposures_frame
+            exposures_table.value = _table_copy(state.exposures_frame)
         claims_table.visible = state.claims_frame is not None
         exposures_table.visible = state.exposures_frame is not None
         revert_button.visible = state.has_edits()
@@ -172,17 +210,21 @@ def build_data_loading_page(
             status.alert_type = "danger"
         else:
             _refresh_status()
-        table.value = frame_fn()
+        table.value = _table_copy(frame_fn())
         revert_button.visible = state.has_edits()
         if error is None and on_edit is not None:
             on_edit(False)
 
     def _on_claims_edit(event):
-        error = _handle_claims_edit(state, event.row, event.column, event.value)
+        error = _handle_claims_edit(
+            state, event.row, event.column, event.value, getattr(event, "old", None)
+        )
         _after_edit(claims_table, lambda: state.claims_frame, error)
 
     def _on_exposures_edit(event):
-        error = _handle_exposures_edit(state, event.row, event.column, event.value)
+        error = _handle_exposures_edit(
+            state, event.row, event.column, event.value, getattr(event, "old", None)
+        )
         _after_edit(exposures_table, lambda: state.exposures_frame, error)
 
     def _on_revert(_event):
