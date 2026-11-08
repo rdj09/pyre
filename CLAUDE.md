@@ -67,8 +67,8 @@ Commands above). Layout:
 |------|---------|
 | `app/service.py` | Pure-Python core (no `import panel`) — CSV parsing into `Claims`/`Exposures`, form-dict → `RIContractMetadata`/`RILayer`, `run_pricing()` → `PricingResults` (pandas DataFrames). Unit-tested in `tests/test_app_service.py` without a running server. |
 | `app/state.py` | Panel-free shared state (`WorkbenchState`) holding the working claims/exposures/layers plus untouched `original_*` copies, `edit_log`, `results_stale`, results, and `loaded_version_id` (the saved version currently loaded, if any). |
-| `app/frames.py` | Panel-free claims/exposures <-> DataFrame conversion and `apply_*_edit` (validated, key columns immutable) behind the editable tables. |
-| `app/audit.py` | Panel-free `EditRecord` (entity/record_key/field/old/new/edited_at/edited_by), JSON value encoding, and original-vs-current comparison rows. |
+| `app/frames.py` | Panel-free claims/exposures/layers <-> DataFrame conversion (`claims_to_frame` uses the RAW history via `to_dict()`, not the deductible-adjusted one). |
+| `app/audit.py` | Panel-free `EditRecord` (entity/record_key/field/old/new/edited_at/edited_by), `apply_*_edit` (validated, key columns immutable, rebuilds objects — never mutates originals), JSON value encoding, and original-vs-current comparison rows. |
 | `app/diagnostics.py` | Panel-free DataFrames for the Diagnostics tab and Results summary strip (`triangle_frames`, `curve_fit_frame`, `ibner_frame`, `claims_summary`, `results_summary`) plus the Freyja chart `PALETTE`; thin data yields notes, never exceptions. |
 | `app/tables.py` | `make_table` — shared Tabulator factory (editable columns, edit highlight). Imports `panel`. |
 | `app/db.py` | SQLite model-versioning repository (stdlib `sqlite3` + `json`, no new deps) — `save_version`/`load_version`/`list_versions`/`copy_version`/`delete_version`/`set_final`/`diff_versions`. Relational tables for version/lineage metadata and cached per-layer-year/exposure results; full input object graph (claims/exposures/contract+layers) serialised as JSON (`schema` 1) into `inputs_blob`; the untouched originals go in `original_inputs_blob` and the edit audit trail in insert-only `pricing_edit_log` (cascade-deleted with the version) — `load_original`/`edit_log_for`/`edit_counts`. `IncompatibleSnapshotError` on an unsupported schema. DB file: `data/workbench.db` (gitignored, created on first run via `init_db`). Unit-tested in `tests/test_db.py`. |
@@ -123,7 +123,7 @@ pyre/
 │   ├── io_excel/               # optional, requires pip install -e ".[excel]"
 │   ├── rate_monitoring/
 │   └── exceptions/
-├── tests/                     # unittest.TestCase style; 435 passed, 2 skipped (curve-fitting extra installed)
+├── tests/                     # unittest.TestCase style; see Known Test State
 ├── docs/                      # MkDocs source
 ├── pyproject.toml             # Hatch, ruff, mypy, pytest, coverage config
 ├── rust/                      # Cargo workspace: pyre-core (pure Rust), pyre-py (PyO3 -> pyre._core)
@@ -133,7 +133,7 @@ pyre/
 
 ## Known Test State
 
-`main`/`develop`: `pytest` → **435 passed, 2 skipped** (`.venv-dev`, with
+`feature/rust-core`: `pytest` → **462 passed, 2 skipped** (`.venv-dev`, with
 `excel`, `panel` and `curve-fitting` extras; needs a fresh `maturin develop
 --release`). `test_exposure_curve_fitting.py` self-skips without the
 `curve-fitting` extra — install
@@ -165,6 +165,7 @@ raised under the other import path. Write new code/tests against `pyre.*`.
 
 ## Important Notes
 
+- Workbench audit invariants: every input change (cell edit, revert, CSV upload, demo load, add layer, save contract metadata) goes through `WorkbenchState.mark_inputs_changed()` then the page's `on_edit`; Tabulator tables must get a `.copy()` of state frames (Panel writes browser edits into `table.value` in place before `on_edit` fires); test edits via `tests/tabulator_edit.py`, not `_on_edit_callbacks`.
 - Subclassing the Rust classes: `super().__init__(...)` works (no-op `__init__`); subclass-only extra ctor args go after all base positional args or by keyword — see `src/pyre/_core.pyi` docstring.
 - `models/Experience/frequency_severity.py`: class is `SeverityFit` (was `severity_fit`).
 - Relative imports within `pyre` package — always use `from ..enums import X` style, not absolute `from pyre.enums import X`, inside `src/pyre/`.
