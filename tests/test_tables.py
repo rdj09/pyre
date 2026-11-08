@@ -36,6 +36,16 @@ class MakeTableTests(unittest.TestCase):
         self.assertEqual(t.formatters, {"b": {"type": "tickCross"}})
         self.assertEqual(t.page_size, 5)
 
+    def test_editors_rederived_when_value_filled_later(self):
+        t = make_table(pd.DataFrame(), name="X", editable={"b"})
+        t.value = self.df
+        self.assertIsNone(t.editors["a"])
+        self.assertNotIn("b", t.editors)
+
+    def test_unknown_editable_column_rejected(self):
+        with self.assertRaises(ValueError):
+            make_table(self.df, name="X", editable={"zz"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@ dependencies = []
 
 [project.optional-dependencies]
 panel = [
-  "panel>=1.4",
+  "panel>=1.9",
   "pandas>=2.0",
 ]
 excel = [
@@ -110,7 +110,7 @@ pythonpath = ["src", "."]
 
 [tool.hatch.envs.panel]
 extra-dependencies = [
-  "panel>=1.4",
+  "panel>=1.9",
   "pandas>=2.0",
 ]
 [tool.hatch.envs.panel.env-vars]
