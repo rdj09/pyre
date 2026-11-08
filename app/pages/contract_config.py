@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
 from datetime import date
+from typing import Optional
 
-import pandas as pd
 import panel as pn
 from bokeh.models.widgets.tables import NumberFormatter
 
+from app.audit import LAYERS_EDITABLE, apply_layer_edit
+from app.frames import layers_to_frame
 from app.service import build_contract_metadata, build_layer
 from app.state import WorkbenchState
-from app.tables import make_table
+from app.tables import highlight_edits, make_table
+from pyre import RILayer
 from pyre.treaty import ClaimTriggerBasis, ContractType, IndexationClauseType
 
 SELECTABLE_LAYER_TYPES = [
@@ -41,19 +46,28 @@ LAYER_FORMATTERS = {
     "signed_line": _LINE,
 }
 
-LAYER_COLUMNS = [
-    "layer_id",
-    "layer_name",
-    "layer_type",
-    "occurrence_attachment",
-    "occurrence_limit",
-    "full_subject_premium",
-    "written_line",
-    "signed_line",
-]
+LAYER_COLUMNS = list(RILayer.field_names())
 
 
-def build_contract_config_page(state: WorkbenchState) -> pn.Column:
+def _handle_layer_edit(state: WorkbenchState, row: int, column: str, value) -> Optional[str]:
+    """Apply a layer cell edit (``row`` is positional) to ``state``; return an error or None."""
+    try:
+        layer_id = state.layers[row].layer_id
+        new_layers, record = apply_layer_edit(state.layers, layer_id, column, value)
+    except (KeyError, ValueError, TypeError, IndexError) as exc:
+        return f"Edit rejected: {exc}"
+    if record is not None:
+        if state.original_layers is None:
+            state.original_layers = [copy.deepcopy(layer) for layer in state.layers]
+        state.layers = new_layers
+        state.edit_log.append(record)
+        state.results_stale = True
+    return None
+
+
+def build_contract_config_page(
+    state: WorkbenchState, on_edit: Optional[Callable[[], None]] = None
+) -> pn.Column:
     status = pn.pane.Alert("Contract not yet configured.", alert_type="warning")
 
     contract_id = pn.widgets.TextInput(
@@ -99,19 +113,25 @@ def build_contract_config_page(state: WorkbenchState) -> pn.Column:
         value=state.contract_metadata.expiration_date if state.contract_metadata else date.today(),
     )
 
-    layer_rows: list[dict] = [
-        {
-            col: getattr(layer, col) if col != "layer_type" else layer.layer_type.name
-            for col in LAYER_COLUMNS
-        }
-        for layer in state.layers
-    ]
     layer_table = make_table(
-        pd.DataFrame(layer_rows, columns=LAYER_COLUMNS),
+        layers_to_frame(state.layers),
         name="Layers",
+        editable=LAYERS_EDITABLE,
         titles=LAYER_TITLES,
         formatters=LAYER_FORMATTERS,
     )
+    highlight_edits(layer_table, "layers", lambda: state.edit_log)
+
+    def _on_layer_edit(event):
+        error = _handle_layer_edit(state, event.row, event.column, event.value)
+        if error:
+            status.object = error
+            status.alert_type = "danger"
+        elif on_edit is not None:
+            on_edit()
+        layer_table.value = layers_to_frame(state.layers)
+
+    layer_table.on_edit(_on_layer_edit)
 
     next_layer_id = max((layer.layer_id for layer in state.layers), default=0) + 1
     layer_id = pn.widgets.IntInput(name="Layer ID", value=next_layer_id)
@@ -144,8 +164,7 @@ def build_contract_config_page(state: WorkbenchState) -> pn.Column:
             "sum_insured": sum_insured.value or None,
         }
         state.layers.append(build_layer(form))
-        layer_rows.append({col: form.get(col) for col in LAYER_COLUMNS})
-        layer_table.value = pd.DataFrame(layer_rows, columns=LAYER_COLUMNS)
+        layer_table.value = layers_to_frame(state.layers)
         layer_id.value = layer_id.value + 1
         layer_name.value = f"Layer {layer_id.value}"
 

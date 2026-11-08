@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from pathlib import Path
+from typing import Optional
 
+import pandas as pd
 import panel as pn
 
+from app.audit import (
+    CLAIMS_EDITABLE,
+    EXPOSURES_EDITABLE,
+    apply_claims_edit,
+    apply_exposures_edit,
+)
 from app.service import (
     CLAIMS_REQUIRED_COLUMNS,
     EXPOSURES_REQUIRED_COLUMNS,
@@ -14,18 +23,89 @@ from app.service import (
     parse_exposures_csv,
 )
 from app.state import WorkbenchState
+from app.tables import highlight_edits, make_table
 
 DEMO_DIR = Path(__file__).resolve().parent.parent.parent / "examples" / "panel_demo"
 DEMO_CLAIMS_CSV = DEMO_DIR / "claims_demo.csv"
 DEMO_EXPOSURES_CSV = DEMO_DIR / "exposures_demo.csv"
 
 
-def build_data_loading_page(state: WorkbenchState) -> pn.Column:
+_REJECTED = (KeyError, ValueError, TypeError, IndexError)
+
+
+def _handle_claims_edit(state: WorkbenchState, row: int, column: str, value) -> Optional[str]:
+    """Apply a claims cell edit to ``state``; return the rejection message or None."""
+    if state.claims_frame is None:
+        return "Edit rejected: no claims loaded"
+    try:
+        new_frame, claims, record = apply_claims_edit(state.claims_frame, row, column, value)
+    except _REJECTED as exc:
+        return f"Edit rejected: {exc}"
+    if record is not None:
+        state.claims_frame = new_frame
+        state.claims = claims
+        state.edit_log.append(record)
+        state.results_stale = True
+    return None
+
+
+def _handle_exposures_edit(state: WorkbenchState, row: int, column: str, value) -> Optional[str]:
+    """Apply an exposures cell edit to ``state``; return the rejection message or None."""
+    if state.exposures_frame is None:
+        return "Edit rejected: no exposures loaded"
+    try:
+        new_frame, exposures, record = apply_exposures_edit(
+            state.exposures_frame, row, column, value
+        )
+    except _REJECTED as exc:
+        return f"Edit rejected: {exc}"
+    if record is not None:
+        state.exposures_frame = new_frame
+        state.exposures = exposures
+        state.edit_log.append(record)
+        state.results_stale = True
+    return None
+
+
+def build_data_loading_page(
+    state: WorkbenchState, on_edit: Optional[Callable[[], None]] = None
+) -> pn.Column:
+    # Data seeded directly onto the state (no frame yet) becomes the editing baseline.
+    if state.claims is not None and state.claims_frame is None:
+        state.set_loaded_data(claims=state.claims)
+    if state.exposures is not None and state.exposures_frame is None:
+        state.set_loaded_data(exposures=state.exposures)
+
     status = pn.pane.Alert("No data loaded yet.", alert_type="warning")
 
     claims_file = pn.widgets.FileInput(name="Claims CSV", accept=".csv")
     exposures_file = pn.widgets.FileInput(name="Exposures CSV", accept=".csv")
     load_demo_button = pn.widgets.Button(name="Load demo data", button_type="primary")
+    revert_button = pn.widgets.Button(
+        label="Revert all edits", color="warning", visible=state.has_edits()
+    )
+
+    claims_table = make_table(
+        state.claims_frame if state.claims_frame is not None else pd.DataFrame(),
+        name="Claims data",
+        editable=CLAIMS_EDITABLE,
+    )
+    exposures_table = make_table(
+        state.exposures_frame if state.exposures_frame is not None else pd.DataFrame(),
+        name="Exposures data",
+        editable=EXPOSURES_EDITABLE,
+    )
+    highlight_edits(claims_table, "claims", lambda: state.edit_log)
+    highlight_edits(exposures_table, "exposures", lambda: state.edit_log)
+
+    def _refresh_tables():
+        if state.claims_frame is not None:
+            claims_table.value = state.claims_frame
+        if state.exposures_frame is not None:
+            exposures_table.value = state.exposures_frame
+        claims_table.visible = state.claims_frame is not None
+        exposures_table.visible = state.exposures_frame is not None
+        revert_button.visible = state.has_edits()
 
     def _refresh_status():
         n_claims = len(state.claims) if state.claims is not None else 0
@@ -56,8 +136,9 @@ def build_data_loading_page(state: WorkbenchState) -> pn.Column:
         if claims_file.value is None:
             return
         try:
-            state.claims = parse_claims_csv(io.BytesIO(claims_file.value))
+            state.set_loaded_data(claims=parse_claims_csv(io.BytesIO(claims_file.value)))
             _refresh_status()
+            _refresh_tables()
         except ValueError as exc:
             status.object = f"Failed to load claims CSV: {exc}"
             status.alert_type = "danger"
@@ -66,26 +147,60 @@ def build_data_loading_page(state: WorkbenchState) -> pn.Column:
         if exposures_file.value is None:
             return
         try:
-            state.exposures = parse_exposures_csv(io.BytesIO(exposures_file.value))
+            state.set_loaded_data(exposures=parse_exposures_csv(io.BytesIO(exposures_file.value)))
             _refresh_status()
+            _refresh_tables()
         except ValueError as exc:
             status.object = f"Failed to load exposures CSV: {exc}"
             status.alert_type = "danger"
 
     def _on_load_demo(_event):
         try:
-            state.claims = parse_claims_csv(DEMO_CLAIMS_CSV)
-            state.exposures = parse_exposures_csv(DEMO_EXPOSURES_CSV)
+            state.set_loaded_data(
+                claims=parse_claims_csv(DEMO_CLAIMS_CSV),
+                exposures=parse_exposures_csv(DEMO_EXPOSURES_CSV),
+            )
             _refresh_status()
+            _refresh_tables()
         except (ValueError, FileNotFoundError) as exc:
             status.object = f"Failed to load demo data: {exc}"
             status.alert_type = "danger"
 
+    def _after_edit(table, frame_fn, error):
+        if error:
+            status.object = error
+            status.alert_type = "danger"
+        else:
+            _refresh_status()
+        table.value = frame_fn()
+        revert_button.visible = state.has_edits()
+        if error is None and on_edit is not None:
+            on_edit()
+
+    def _on_claims_edit(event):
+        error = _handle_claims_edit(state, event.row, event.column, event.value)
+        _after_edit(claims_table, lambda: state.claims_frame, error)
+
+    def _on_exposures_edit(event):
+        error = _handle_exposures_edit(state, event.row, event.column, event.value)
+        _after_edit(exposures_table, lambda: state.exposures_frame, error)
+
+    def _on_revert(_event):
+        state.revert_all_edits()
+        _refresh_status()
+        _refresh_tables()
+        if on_edit is not None:
+            on_edit()
+
+    claims_table.on_edit(_on_claims_edit)
+    exposures_table.on_edit(_on_exposures_edit)
+    revert_button.on_click(_on_revert)
     claims_file.param.watch(_on_claims_upload, "value")
     exposures_file.param.watch(_on_exposures_upload, "value")
     load_demo_button.on_click(_on_load_demo)
 
     _refresh_status()
+    _refresh_tables()
 
     return pn.Column(
         "## Load claims and exposures",
@@ -111,4 +226,9 @@ def build_data_loading_page(state: WorkbenchState) -> pn.Column:
         ),
         load_demo_button,
         status,
+        revert_button,
+        "### Claims",
+        claims_table,
+        "### Exposures",
+        exposures_table,
     )

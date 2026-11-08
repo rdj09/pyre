@@ -1,0 +1,201 @@
+import unittest
+from types import SimpleNamespace
+
+import pandas as pd
+
+from app.frames import claims_to_frame, exposures_to_frame, layers_to_frame
+from app.pages.contract_config import (
+    LAYER_COLUMNS,
+    _handle_layer_edit,
+    build_contract_config_page,
+)
+from app.pages.data_loading import (
+    DEMO_CLAIMS_CSV,
+    DEMO_EXPOSURES_CSV,
+    _handle_claims_edit,
+    _handle_exposures_edit,
+    build_data_loading_page,
+)
+from app.service import parse_claims_csv, parse_exposures_csv
+from app.state import WorkbenchState
+from app.tables import edited_cell_styles
+from pyre import RILayer
+from pyre.treaty import ContractType
+
+
+def _find(page, attr, value):
+    for obj in page:
+        if getattr(obj, attr, None) == value:
+            return obj
+    raise AssertionError(f"{attr}={value!r} not found")
+
+
+def _fire(table, row, column, value):
+    event = SimpleNamespace(row=row, column=column, value=value, old=None)
+    for cb in table._on_edit_callbacks:
+        cb(event)
+
+
+def _loaded_state() -> WorkbenchState:
+    state = WorkbenchState()
+    state.set_loaded_data(
+        claims=parse_claims_csv(DEMO_CLAIMS_CSV),
+        exposures=parse_exposures_csv(DEMO_EXPOSURES_CSV),
+    )
+    return state
+
+
+def _layer(layer_id=1) -> RILayer:
+    return RILayer(
+        layer_id=layer_id, layer_name=f"L{layer_id}", layer_type=ContractType.EXCESS_OF_LOSS,
+        occurrence_attachment=100_000.0, occurrence_limit=200_000.0, aggregate_attachment=0.0,
+        aggregate_limit=0.0, subject_lines_of_business=[], subject_lob_exposure_amounts=[],
+        full_subject_premium=0.0, written_line=1.0, signed_line=1.0,
+        number_of_reinstatements=0, reinstatement_cost={},
+    )
+
+
+class TestDataPage(unittest.TestCase):
+    def test_tables_appear_after_demo_load(self):
+        state = WorkbenchState()
+        page = build_data_loading_page(state)
+        _find(page, "name", "Load demo data").clicks += 1
+        claims_table = _find(page, "name", "Claims data")
+        exposures_table = _find(page, "name", "Exposures data")
+        pd.testing.assert_frame_equal(claims_table.value, claims_to_frame(state.claims))
+        pd.testing.assert_frame_equal(exposures_table.value, exposures_to_frame(state.exposures))
+        self.assertIsNotNone(state.original_claims)
+
+    def test_valid_edit_updates_state(self):
+        state = _loaded_state()
+        err = _handle_claims_edit(state, 0, "cumulative_paid", 12345.0)
+        self.assertIsNone(err)
+        self.assertEqual(state.claims_frame.at[0, "cumulative_paid"], 12345.0)
+        self.assertEqual(claims_to_frame(state.claims).at[0, "cumulative_paid"], 12345.0)
+        self.assertTrue(state.results_stale)
+        self.assertEqual(len(state.edit_log), 1)
+        self.assertIsNot(state.claims, state.original_claims)
+
+    def test_rejected_edit_message(self):
+        state = _loaded_state()
+        err = _handle_exposures_edit(state, 0, "limit", -5.0)
+        self.assertIn("limit cannot be negative", err)
+        self.assertEqual(state.edit_log, [])
+        self.assertFalse(state.results_stale)
+
+    def test_key_column_and_bad_row_rejected(self):
+        state = _loaded_state()
+        self.assertIn("Edit rejected", _handle_claims_edit(state, 0, "claim_id", "X"))
+        self.assertIn("Edit rejected", _handle_claims_edit(state, 9999, "cumulative_paid", 1.0))
+        self.assertEqual(state.edit_log, [])
+
+    def test_noop_edit_not_logged(self):
+        state = _loaded_state()
+        same = state.claims_frame.at[0, "cumulative_paid"]
+        self.assertIsNone(_handle_claims_edit(state, 0, "cumulative_paid", same))
+        self.assertEqual(state.edit_log, [])
+        self.assertFalse(state.results_stale)
+
+    def test_revert_restores_original(self):
+        state = _loaded_state()
+        calls = []
+        page = build_data_loading_page(state, on_edit=lambda: calls.append(1))
+        revert = _find(page, "name", "Revert all edits")
+        table = _find(page, "name", "Claims data")
+        original = state.claims_frame.copy()
+        self.assertFalse(revert.visible)
+        _fire(table, 1, "cumulative_paid", 2.0)
+        self.assertTrue(revert.visible)
+        self.assertEqual(calls, [1])
+        revert.clicks += 1
+        self.assertFalse(state.has_edits())
+        self.assertFalse(revert.visible)
+        self.assertEqual(calls, [1, 1])
+        pd.testing.assert_frame_equal(state.claims_frame, original)
+        pd.testing.assert_frame_equal(table.value, original)
+
+    def test_rejection_restores_cell_and_shows_alert(self):
+        state = _loaded_state()
+        calls = []
+        page = build_data_loading_page(state, on_edit=lambda: calls.append(1))
+        table = _find(page, "name", "Exposures data")
+        alert = next(o for o in page if hasattr(o, "alert_type"))
+        _fire(table, 0, "limit", -1.0)
+        self.assertEqual(alert.alert_type, "danger")
+        self.assertIn("limit cannot be negative", alert.object)
+        self.assertEqual(calls, [])
+        pd.testing.assert_frame_equal(table.value, state.exposures_frame)
+        _fire(table, 0, "limit", 7.0)
+        self.assertEqual(calls, [1])
+        self.assertEqual(table.value.at[0, "limit"], 7.0)
+        self.assertEqual(len(state.edit_log), 1)
+
+
+class TestStyles(unittest.TestCase):
+    def test_claim_level_edit_highlights_all_rows_of_claim(self):
+        state = _loaded_state()
+        _handle_claims_edit(state, 0, "contract_limit", 4_000_000.0)
+        _handle_claims_edit(state, 0, "cumulative_paid", 5.0)
+        df = state.claims_frame
+        styles = edited_cell_styles("claims", state.edit_log, df)
+        cid = df.at[0, "claim_id"]
+        for r in df.index[df["claim_id"] == cid]:
+            self.assertIn("201, 160, 118", styles.at[r, "contract_limit"])
+        self.assertIn("201, 160, 118", styles.at[0, "cumulative_paid"])
+        self.assertEqual((styles["cumulative_paid"] != "").sum(), 1)
+
+    def test_table_has_style_registered(self):
+        state = _loaded_state()
+        page = build_data_loading_page(state)
+        _handle_claims_edit(state, 0, "cumulative_paid", 5.0)
+        table = _find(page, "name", "Claims data")
+        self.assertTrue(table.style._todo)
+
+
+class TestLayers(unittest.TestCase):
+    def test_columns_and_table(self):
+        self.assertEqual(LAYER_COLUMNS, list(RILayer.field_names()))
+        state = WorkbenchState(layers=[_layer()])
+        page = build_contract_config_page(state)
+        table = _find(page, "name", "Layers")
+        pd.testing.assert_frame_equal(table.value, layers_to_frame(state.layers))
+
+    def test_layer_edit_sets_original_layers(self):
+        state = WorkbenchState(layers=[_layer()])
+        self.assertIsNone(_handle_layer_edit(state, 0, "occurrence_limit", 300_000.0))
+        self.assertEqual(state.layers[0].occurrence_limit, 300_000.0)
+        self.assertEqual(state.original_layers[0].occurrence_limit, 200_000.0)
+        self.assertTrue(state.results_stale)
+        self.assertEqual(len(state.edit_log), 1)
+        _handle_layer_edit(state, 0, "occurrence_limit", 400_000.0)
+        self.assertEqual(state.original_layers[0].occurrence_limit, 200_000.0)
+
+    def test_layer_edit_rejected(self):
+        state = WorkbenchState(layers=[_layer()])
+        self.assertIn("Edit rejected", _handle_layer_edit(state, 0, "layer_id", 9))
+        self.assertIn("Edit rejected", _handle_layer_edit(state, 5, "layer_name", "x"))
+        self.assertIsNone(state.original_layers)
+        self.assertEqual(state.edit_log, [])
+
+    def test_table_edit_updates_and_calls_back(self):
+        state = WorkbenchState(layers=[_layer()])
+        calls = []
+        page = build_contract_config_page(state, on_edit=lambda: calls.append(1))
+        table = _find(page, "name", "Layers")
+        _fire(table, 0, "layer_name", "Renamed")
+        self.assertEqual(state.layers[0].layer_name, "Renamed")
+        self.assertEqual(table.value.at[0, "layer_name"], "Renamed")
+        self.assertEqual(calls, [1])
+
+    def test_add_layer_not_logged_and_table_refreshes(self):
+        state = WorkbenchState(layers=[_layer()])
+        page = build_contract_config_page(state)
+        table = _find(page, "name", "Layers")
+        _find(page, "name", "Add layer").clicks += 1
+        self.assertEqual(len(state.layers), 2)
+        self.assertEqual(len(table.value), 2)
+        self.assertEqual(state.edit_log, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
