@@ -15,7 +15,7 @@ from app.pages.data_loading import (
     _handle_exposures_edit,
     build_data_loading_page,
 )
-from app.service import parse_claims_csv, parse_exposures_csv
+from app.service import PricingResults, parse_claims_csv, parse_exposures_csv
 from app.state import WorkbenchState
 from app.tables import edited_cell_styles
 from pyre import RILayer
@@ -30,12 +30,17 @@ def _find(page, attr, value):
     raise AssertionError(f"{attr}={value!r} not found")
 
 
+# Prior results, so an input change has something to make stale (Ruling K amendment).
+_PRIOR_RESULTS = PricingResults(by_layer_year=pd.DataFrame(), exposures_by_year=pd.DataFrame())
+
+
 def _loaded_state() -> WorkbenchState:
     state = WorkbenchState()
     state.set_loaded_data(
         claims=parse_claims_csv(DEMO_CLAIMS_CSV),
         exposures=parse_exposures_csv(DEMO_EXPOSURES_CSV),
     )
+    state.results = _PRIOR_RESULTS
     return state
 
 
@@ -230,7 +235,7 @@ class TestLayers(unittest.TestCase):
         pd.testing.assert_frame_equal(table.value, layers_to_frame(state.layers))
 
     def test_layer_edit_sets_original_layers(self):
-        state = WorkbenchState(layers=[_layer()])
+        state = WorkbenchState(layers=[_layer()], results=_PRIOR_RESULTS)
         self.assertIsNone(_handle_layer_edit(state, 0, "occurrence_limit", 300_000.0))
         self.assertEqual(state.layers[0].occurrence_limit, 300_000.0)
         self.assertEqual(state.original_layers[0].occurrence_limit, 200_000.0)

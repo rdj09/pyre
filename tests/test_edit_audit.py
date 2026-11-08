@@ -4,6 +4,8 @@ import unittest
 from datetime import date
 from pathlib import Path
 
+import pandas as pd
+
 from app.audit import (
     CLAIMS_EDITABLE,
     EXPOSURES_EDITABLE,
@@ -14,7 +16,7 @@ from app.audit import (
     apply_layer_edit,
     original_vs_current_rows,
 )
-from app.service import build_layer, parse_claims_csv, parse_exposures_csv
+from app.service import PricingResults, build_layer, parse_claims_csv, parse_exposures_csv
 from app.state import WorkbenchState
 from pyre.enums import ContractType
 
@@ -187,6 +189,7 @@ class TestEditAudit(unittest.TestCase):
 
     def test_revert_all_edits(self):
         s = self.state
+        s.results = PricingResults(pd.DataFrame(), pd.DataFrame())  # something to be stale
         s.original_layers = [self.layer]
         s.layers = [self.layer]
         s.claims_frame, s.claims, rec = apply_claims_edit(s.claims_frame, 0, "status", "Closed")
@@ -244,6 +247,15 @@ class TestEditAudit(unittest.TestCase):
         flipped = np.bool_(not current)
         _, _, rec = apply_claims_edit(self.frame, 0, "claim_in_xs_of_deductible", flipped)
         self.assertIs(rec.new_value, not current)
+
+    def test_mark_inputs_changed_only_stale_with_results(self):
+        s = WorkbenchState()
+        s.mark_inputs_changed()
+        self.assertFalse(s.results_stale)
+        s.results = PricingResults(pd.DataFrame(), pd.DataFrame())
+        s.mark_inputs_changed()
+        self.assertTrue(s.results_stale)
+        self.assertIsNone(s.last_run_model_data)
 
     def test_set_loaded_data_clears_entity_log(self):
         s = self.state

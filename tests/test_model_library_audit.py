@@ -150,7 +150,8 @@ class TestModelLibraryAudit(unittest.TestCase):
         model_library._load_into_state(state, self.v1)
         # Layers/metadata come from the loaded snapshot; one more edit, then run + save.
         _edit(state, 1, "cumulative_paid", 777.0)
-        self.assertTrue(state.results_stale)
+        # v1 was saved without results, so there is nothing to be stale (Ruling K amendment).
+        self.assertFalse(state.results_stale)
         page = results_page.build_results_page(state)
         _find(page, "Button", "Run pricing").clicks += 1
         self.assertFalse(state.results_stale)

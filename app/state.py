@@ -83,9 +83,14 @@ class WorkbenchState:
         self.mark_inputs_changed()
 
     def mark_inputs_changed(self) -> None:
-        """Inputs changed: results are stale and the last run no longer matches them."""
-        self.results_stale = True
+        """Inputs changed: drop the last run; results (if any) are now stale.
+
+        With no results or run there is nothing to be stale, so a draft save still works.
+        """
+        had_run = self.results is not None or self.last_run_model_data is not None
         self.clear_last_run()
+        if had_run:
+            self.results_stale = True
 
     def has_layer_baseline(self) -> bool:
         """True once layer changes are audited (a layer was edited, or a version loaded)."""

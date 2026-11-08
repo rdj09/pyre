@@ -229,5 +229,33 @@ class TestInputsChangedAfterRun(unittest.TestCase):
         self._assert_refused()
 
 
+class TestDraftSaveWithoutRun(unittest.TestCase):
+    """Ruling K amendment: with no run/results there is nothing to be stale."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "wb.db"
+        init_db(self.db)
+        patcher = mock.patch("app.pages.results.DB_PATH", self.db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_demo_add_layer_save_metadata_then_draft_save(self):
+        state = WorkbenchState()
+        data = build_data_loading_page(state)
+        _find(data, "Button", "Load demo data").clicks += 1
+        contract = build_contract_config_page(state)
+        _find(contract, "Button", "Add layer").clicks += 1
+        _find(contract, "Button", "Save contract metadata").clicks += 1
+        self.assertFalse(state.results_stale)
+        vid = results_page._save_current(state, "draft")
+        self.assertIsInstance(vid, int)
+        snap, by_layer_year, exposures_by_year = load_version(self.db, vid)
+        self.assertEqual((by_layer_year, exposures_by_year), ([], []))
+        self.assertEqual(len(snap.layers), 1)
+        self.assertIsNotNone(snap.claims)
+
+
 if __name__ == "__main__":
     unittest.main()

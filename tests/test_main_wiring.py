@@ -24,6 +24,8 @@ class TestTabWiring(unittest.TestCase):
             claims=parse_claims_csv(DEMO / "claims_demo.csv"),
             exposures=parse_exposures_csv(DEMO / "exposures_demo.csv"),
         )
+        # A prior run, so an edit has something to make stale (Ruling K amendment).
+        self.state.last_run_model_data = object()
         self.tabs = build_tabs(self.state)
 
     def test_initial_tabs(self):
