@@ -1,0 +1,61 @@
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+
+from app.main import build_tabs
+from app.service import parse_claims_csv, parse_exposures_csv
+from app.state import WorkbenchState
+
+DEMO = Path(__file__).resolve().parent.parent / "examples" / "panel_demo"
+TITLES = [
+    "1. Load data", "2. Configure contract", "3. Run pricing",
+    "4. Saved Models", "5. Compare", "6. Diagnostics",
+]
+
+
+def _find(page, name):
+    return next(o for o in page.select() if getattr(o, "name", None) == name)
+
+
+def _fire(table, row, column, value):
+    event = SimpleNamespace(row=row, column=column, value=value, old=None)
+    for cb in table._on_edit_callbacks:
+        cb(event)
+
+
+class TestTabWiring(unittest.TestCase):
+    def setUp(self):
+        self.state = WorkbenchState()
+        self.state.set_loaded_data(
+            claims=parse_claims_csv(DEMO / "claims_demo.csv"),
+            exposures=parse_exposures_csv(DEMO / "exposures_demo.csv"),
+        )
+        self.tabs = build_tabs(self.state)
+
+    def test_initial_tabs(self):
+        self.assertEqual(len(self.tabs), 6)
+        self.assertEqual(list(self.tabs._names), TITLES)
+
+    def test_cell_edit_rebuilds_results_and_diagnostics_not_contract(self):
+        before = list(self.tabs)
+        _fire(_find(before[0], "Claims data"), 1, "cumulative_paid", 2.0)
+        after = list(self.tabs)
+        self.assertEqual(len(after), 6)
+        self.assertEqual(list(self.tabs._names), TITLES)
+        self.assertIs(after[0], before[0])
+        self.assertIs(after[1], before[1])
+        self.assertIsNot(after[2], before[2])
+        self.assertIsNot(after[5], before[5])
+        self.assertIs(after[3], before[3])
+
+    def test_revert_also_rebuilds_contract(self):
+        _fire(_find(self.tabs[0], "Claims data"), 1, "cumulative_paid", 2.0)
+        before = list(self.tabs)
+        _find(before[0], "Revert all edits").clicks += 1
+        after = list(self.tabs)
+        self.assertEqual(list(self.tabs._names), TITLES)
+        self.assertIs(after[0], before[0])
+        self.assertIsNot(after[1], before[1])
+        self.assertIsNot(after[2], before[2])
+        self.assertIsNot(after[5], before[5])

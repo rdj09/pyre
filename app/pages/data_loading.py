@@ -68,7 +68,7 @@ def _handle_exposures_edit(state: WorkbenchState, row: int, column: str, value) 
 
 
 def build_data_loading_page(
-    state: WorkbenchState, on_edit: Optional[Callable[[], None]] = None
+    state: WorkbenchState, on_edit: Optional[Callable[..., None]] = None
 ) -> pn.Column:
     # Data seeded directly onto the state (no frame yet) becomes the editing baseline.
     if state.claims is not None and state.claims_frame is None:
@@ -175,7 +175,7 @@ def build_data_loading_page(
         table.value = frame_fn()
         revert_button.visible = state.has_edits()
         if error is None and on_edit is not None:
-            on_edit()
+            on_edit(False)
 
     def _on_claims_edit(event):
         error = _handle_claims_edit(state, event.row, event.column, event.value)
@@ -190,7 +190,7 @@ def build_data_loading_page(
         _refresh_status()
         _refresh_tables()
         if on_edit is not None:
-            on_edit()
+            on_edit(True)
 
     claims_table.on_edit(_on_claims_edit)
     exposures_table.on_edit(_on_exposures_edit)

@@ -99,25 +99,25 @@ class TestDataPage(unittest.TestCase):
     def test_revert_restores_original(self):
         state = _loaded_state()
         calls = []
-        page = build_data_loading_page(state, on_edit=lambda: calls.append(1))
+        page = build_data_loading_page(state, on_edit=lambda reverted=False: calls.append(reverted))
         revert = _find(page, "name", "Revert all edits")
         table = _find(page, "name", "Claims data")
         original = state.claims_frame.copy()
         self.assertFalse(revert.visible)
         _fire(table, 1, "cumulative_paid", 2.0)
         self.assertTrue(revert.visible)
-        self.assertEqual(calls, [1])
+        self.assertEqual(calls, [False])
         revert.clicks += 1
         self.assertFalse(state.has_edits())
         self.assertFalse(revert.visible)
-        self.assertEqual(calls, [1, 1])
+        self.assertEqual(calls, [False, True])
         pd.testing.assert_frame_equal(state.claims_frame, original)
         pd.testing.assert_frame_equal(table.value, original)
 
     def test_rejection_restores_cell_and_shows_alert(self):
         state = _loaded_state()
         calls = []
-        page = build_data_loading_page(state, on_edit=lambda: calls.append(1))
+        page = build_data_loading_page(state, on_edit=lambda reverted=False: calls.append(reverted))
         table = _find(page, "name", "Exposures data")
         alert = next(o for o in page if hasattr(o, "alert_type"))
         _fire(table, 0, "limit", -1.0)
@@ -126,7 +126,7 @@ class TestDataPage(unittest.TestCase):
         self.assertEqual(calls, [])
         pd.testing.assert_frame_equal(table.value, state.exposures_frame)
         _fire(table, 0, "limit", 7.0)
-        self.assertEqual(calls, [1])
+        self.assertEqual(calls, [False])
         self.assertEqual(table.value.at[0, "limit"], 7.0)
         self.assertEqual(len(state.edit_log), 1)
 
@@ -180,12 +180,12 @@ class TestLayers(unittest.TestCase):
     def test_table_edit_updates_and_calls_back(self):
         state = WorkbenchState(layers=[_layer()])
         calls = []
-        page = build_contract_config_page(state, on_edit=lambda: calls.append(1))
+        page = build_contract_config_page(state, on_edit=lambda reverted=False: calls.append(reverted))
         table = _find(page, "name", "Layers")
         _fire(table, 0, "layer_name", "Renamed")
         self.assertEqual(state.layers[0].layer_name, "Renamed")
         self.assertEqual(table.value.at[0, "layer_name"], "Renamed")
-        self.assertEqual(calls, [1])
+        self.assertEqual(calls, [False])
 
     def test_revert_restores_layer_values_and_keeps_added_layer(self):
         state = WorkbenchState(layers=[_layer()])

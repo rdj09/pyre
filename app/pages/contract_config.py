@@ -66,7 +66,7 @@ def _handle_layer_edit(state: WorkbenchState, row: int, column: str, value) -> O
 
 
 def build_contract_config_page(
-    state: WorkbenchState, on_edit: Optional[Callable[[], None]] = None
+    state: WorkbenchState, on_edit: Optional[Callable[..., None]] = None
 ) -> pn.Column:
     status = pn.pane.Alert("Contract not yet configured.", alert_type="warning")
 
@@ -131,7 +131,7 @@ def build_contract_config_page(
             status.object = "Layer edit applied. Re-run pricing to refresh results."
             status.alert_type = "success"
             if on_edit is not None:
-                on_edit()
+                on_edit(False)
         layer_table.value = layers_to_frame(state.layers)
 
     layer_table.on_edit(_on_layer_edit)

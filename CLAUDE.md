@@ -123,7 +123,7 @@ pyre/
 │   ├── io_excel/               # optional, requires pip install -e ".[excel]"
 │   ├── rate_monitoring/
 │   └── exceptions/
-├── tests/                     # unittest.TestCase style; 431 passed, 2 skipped (curve-fitting extra installed)
+├── tests/                     # unittest.TestCase style; 435 passed, 2 skipped (curve-fitting extra installed)
 ├── docs/                      # MkDocs source
 ├── pyproject.toml             # Hatch, ruff, mypy, pytest, coverage config
 ├── rust/                      # Cargo workspace: pyre-core (pure Rust), pyre-py (PyO3 -> pyre._core)
@@ -133,7 +133,7 @@ pyre/
 
 ## Known Test State
 
-`main`/`develop`: `pytest` → **431 passed, 2 skipped** (`.venv-dev`, with
+`main`/`develop`: `pytest` → **435 passed, 2 skipped** (`.venv-dev`, with
 `excel`, `panel` and `curve-fitting` extras; needs a fresh `maturin develop
 --release`). `test_exposure_curve_fitting.py` self-skips without the
 `curve-fitting` extra — install

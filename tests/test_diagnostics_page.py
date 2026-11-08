@@ -76,3 +76,14 @@ class TestDiagnosticsPage(unittest.TestCase):
     def test_data_without_run_still_shows_claims_charts(self):
         page = build_diagnostics_page(_demo_state(run=False))
         self.assertGreaterEqual(len(page.select(pn.pane.HoloViews)), 1)
+
+    def test_stale_banner_shown_when_results_stale(self):
+        from app.state import STALE_TEXT
+
+        state = _demo_state()
+        page = build_diagnostics_page(state)
+        self.assertFalse(any(a.object == STALE_TEXT for a in page.select(pn.pane.Alert)))
+        state.results_stale = True
+        page = build_diagnostics_page(state)
+        self.assertEqual(page[0].object, STALE_TEXT)
+        self.assertEqual(page[0].alert_type, "warning")

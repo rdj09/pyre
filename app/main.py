@@ -24,48 +24,45 @@ from app.theme import branded_template
 pn.extension("tabulator")
 
 
-def build_app() -> pn.template.BootstrapTemplate:
-    state = WorkbenchState()
-    init_db(DB_PATH)
+def build_tabs(state: WorkbenchState) -> pn.Tabs:
+    """Build the six workbench tabs and wire their rebuild callbacks."""
 
     # Forward-reference closures: each of these is only *called* later (after
     # `tabs` exists below), never at definition time, so it's safe for them to
     # reference each other and `tabs` out of definition order.
+    def _data_page():
+        return build_data_loading_page(state, on_edit=_on_data_edit)
+
+    def _contract_page():
+        return build_contract_config_page(state, on_edit=_on_contract_edit)
+
+    def _results_page():
+        return build_results_page(state, on_save=_refresh_catalog_tabs, on_run=_rebuild_diagnostics)
+
     def _build_editable_tabs():
         return [
-            ("1. Load data", build_data_loading_page(state, on_edit=_edit_from(0))),
-            ("2. Configure contract", build_contract_config_page(state, on_edit=_edit_from(1))),
-            (
-                "3. Run pricing",
-                build_results_page(
-                    state, on_save=_refresh_catalog_tabs, on_run=_rebuild_diagnostics
-                ),
-            ),
+            ("1. Load data", _data_page()),
+            ("2. Configure contract", _contract_page()),
+            ("3. Run pricing", _results_page()),
         ]
 
     def _rebuild_diagnostics():
         tabs[5] = ("6. Diagnostics", build_diagnostics_page(state))
 
-    def _edit_from(firing_index: int):
-        # After an accepted edit, rebuild every tab that shows edited state EXCEPT the one
-        # whose callback is running (replacing it mid-callback is unsafe; that page already
-        # refreshes its own tables). Rebuilding the contract tab after a data-page edit
-        # keeps its Layers table in step with a revert made on the data page.
-        def _on_edit():
-            builders = [
-                lambda: build_data_loading_page(state, on_edit=_edit_from(0)),
-                lambda: build_contract_config_page(state, on_edit=_edit_from(1)),
-                lambda: build_results_page(
-                    state, on_save=_refresh_catalog_tabs, on_run=_rebuild_diagnostics
-                ),
-            ]
-            names = ["1. Load data", "2. Configure contract", "3. Run pricing"]
-            for i, build in enumerate(builders):
-                if i != firing_index:
-                    tabs[i] = (names[i], build())
-            _rebuild_diagnostics()
+    def _rebuild_results_and_diagnostics():
+        tabs[2] = ("3. Run pricing", _results_page())
+        _rebuild_diagnostics()
 
-        return _on_edit
+    # Never rebuild the tab whose callback is running (unsafe mid-callback; that page
+    # refreshes its own tables), and never throw away unsaved form input needlessly.
+    def _on_data_edit(reverted: bool = False):
+        if reverted:
+            # A revert can change the layers, so the contract tab must follow.
+            tabs[1] = ("2. Configure contract", _contract_page())
+        _rebuild_results_and_diagnostics()
+
+    def _on_contract_edit(reverted: bool = False):
+        _rebuild_results_and_diagnostics()
 
     def _on_load():
         new_tabs = _build_editable_tabs()
@@ -85,7 +82,6 @@ def build_app() -> pn.template.BootstrapTemplate:
         tabs[4] = ("5. Compare", build_compare_page(state))
 
     tabs = pn.Tabs(*_build_editable_tabs())
-
     tabs.append(
         (
             "4. Saved Models",
@@ -94,8 +90,14 @@ def build_app() -> pn.template.BootstrapTemplate:
     )
     tabs.append(("5. Compare", build_compare_page(state)))
     tabs.append(("6. Diagnostics", build_diagnostics_page(state)))
+    return tabs
 
-    return branded_template(tabs)
+
+def build_app() -> pn.template.BootstrapTemplate:
+    state = WorkbenchState()
+    init_db(DB_PATH)
+    return branded_template(build_tabs(state))
 
 
-build_app().servable()
+if pn.state.curdoc is not None:  # served by `panel serve`; skipped on a plain import
+    build_app().servable()

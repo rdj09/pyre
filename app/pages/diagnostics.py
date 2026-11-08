@@ -8,13 +8,24 @@ import pandas as pd
 import panel as pn
 
 from app.diagnostics import PALETTE, claims_summary, curve_fit_frame, ibner_frame, triangle_frames
-from app.state import WorkbenchState
+from app.state import STALE_TEXT, WorkbenchState
 from pyre import Triangle
 
 pn.extension()  # idempotent; HoloViews panes need the bokeh backend loaded
 hv.extension("bokeh")
 
 CHART = {"responsive": True, "height": 320}
+
+
+RAMP = [PALETTE[2], PALETTE[0]]  # light blue -> navy: no white, so no clash with missing cells
+
+
+def _years(df: pd.DataFrame, *cols: str) -> pd.DataFrame:
+    """Copy with integer year/period columns as strings so axes are categorical."""
+    out = df.copy()
+    for col in cols:
+        out[col] = out[col].astype(int).astype(str)
+    return out
 
 
 def _empty(title: str) -> hv.Element:
@@ -34,9 +45,10 @@ def _heatmap(claims, value_type: str):
     title = f"Claims triangle ({value_type})"
     if df.empty:
         return _empty(title)
+    df = _years(df.sort_values(["origin_year", "dev_period"]), "origin_year", "dev_period")
     return df.hvplot.heatmap(
-        x="dev_period", y="origin_year", C="value", cmap=["#FFFFFF", PALETTE[2], PALETTE[0]],
-        title=title, **CHART,
+        x="dev_period", y="origin_year", C="value", cmap=RAMP, title=title,
+        clipping_colors={"NaN": "transparent"}, **CHART,
     )
 
 
@@ -46,12 +58,14 @@ def _factor_chart(claims) -> tuple[hv.Element, list[str]]:
     avg = frames["average_factors"]
     if avg.empty:
         return _empty(title), []
+    avg = _years(avg, "dev_period")
     plot = avg.hvplot.bar(
         x="dev_period", y=["simple", "volume"], color=[PALETTE[0], PALETTE[1]], title=title,
         **CHART,
     )
     fits, notes = curve_fit_frame(Triangle.from_claims(claims, value_type="incurred"))
     if not fits.empty:
+        fits = _years(fits, "dev_period")
         lines = fits.hvplot.line(
             x="dev_period", y="fitted", by="curve", color=PALETTE[2:], line_width=2, **CHART
         )
@@ -64,6 +78,7 @@ def _ibner_chart(claims) -> tuple[hv.Element, list[str]]:
     df, notes = ibner_frame(Triangle.from_claims(claims, value_type="incurred"))
     if df.empty:
         return _empty(title), notes
+    df = _years(df, "origin_year")
     return df.hvplot.line(
         x="origin_year", y="ibner_factor", color=PALETTE[0], title=title, marker="o", **CHART
     ), notes
@@ -72,7 +87,7 @@ def _ibner_chart(claims) -> tuple[hv.Element, list[str]]:
 def _bar(df: pd.DataFrame, x: str, y, title: str, color):
     if df.empty:
         return _empty(title)
-    return df.hvplot.bar(x=x, y=y, color=color, title=title, **CHART)
+    return _years(df, x).hvplot.bar(x=x, y=y, color=color, title=title, **CHART)
 
 
 def build_diagnostics_page(state: WorkbenchState) -> pn.Column:
@@ -90,7 +105,10 @@ def build_diagnostics_page(state: WorkbenchState) -> pn.Column:
     def _heatmap_pane(value_type: str) -> pn.pane.HoloViews:
         return _pane(_heatmap(claims, value_type))
 
-    items: list = [pn.Row(toggle), pn.bind(_heatmap_pane, toggle)]
+    items: list = []
+    if state.results_stale:
+        items.append(pn.pane.Alert(STALE_TEXT, alert_type="warning"))
+    items += [pn.Row(toggle), pn.bind(_heatmap_pane, toggle)]
 
     factor_plot, factor_notes = _factor_chart(claims)
     items += [_pane(factor_plot), *_notes(factor_notes)]
@@ -117,7 +135,7 @@ def build_diagnostics_page(state: WorkbenchState) -> pn.Column:
                 )
             )
         )
-        byly = results.by_layer_year
+        byly = _years(results.by_layer_year, "modelling_year")
         if byly.empty:
             items += [_pane(_empty("Ceded incurred by layer")), _pane(_empty("Loss ratio"))]
         else:
