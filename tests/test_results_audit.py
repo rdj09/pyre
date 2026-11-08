@@ -1,0 +1,117 @@
+import io
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+import openpyxl
+
+from app.audit import apply_claims_edit
+from app.db import edit_log_for, init_db, load_original
+from app.pages import results as results_page
+from app.service import parse_claims_csv, parse_exposures_csv
+from app.state import STALE_TEXT, WorkbenchState
+from pyre import RIContractMetadata, RILayer
+from pyre.treaty import ClaimTriggerBasis, ContractType, IndexationClauseType
+
+DEMO = Path(__file__).resolve().parent.parent / "examples" / "panel_demo"
+
+
+def _state() -> WorkbenchState:
+    state = WorkbenchState()
+    state.set_loaded_data(
+        claims=parse_claims_csv(DEMO / "claims_demo.csv"),
+        exposures=parse_exposures_csv(DEMO / "exposures_demo.csv"),
+    )
+    state.contract_metadata = RIContractMetadata(
+        contract_id="C-1", contract_description="d", cedent_name="Acme",
+        trigger_basis=ClaimTriggerBasis.LOD, indexation_clause=IndexationClauseType.FULL_INDEXATION,
+        indexation_margin=0.0, inception_date=date(2023, 1, 1), expiration_date=date(2023, 12, 31),
+        fx_rates={"USD": 1.0},
+    )
+    state.layers = [
+        RILayer(
+            layer_id=1, layer_name="L1", layer_type=ContractType.EXCESS_OF_LOSS,
+            occurrence_attachment=100_000.0, occurrence_limit=200_000.0, aggregate_attachment=0.0,
+            aggregate_limit=0.0, subject_lines_of_business=[], subject_lob_exposure_amounts=[],
+            full_subject_premium=0.0, written_line=1.0, signed_line=1.0,
+            number_of_reinstatements=0, reinstatement_cost={},
+        )
+    ]
+    state.original_layers = list(state.layers)
+    return state
+
+
+def _find(page, cls_name, name=None):
+    stack = [page]
+    while stack:
+        obj = stack.pop()
+        if type(obj).__name__ == cls_name and (name is None or getattr(obj, "name", None) == name):
+            return obj
+        if hasattr(obj, "objects"):
+            stack.extend(obj.objects)
+    raise AssertionError(f"{cls_name} {name} not found")
+
+
+class TestResultsAudit(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "wb.db"
+        init_db(self.db)
+        patcher = mock.patch("app.pages.results.DB_PATH", self.db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.state = _state()
+
+    def _edit_and_run(self):
+        frame = self.state.claims_frame
+        self.old = float(frame.at[0, "cumulative_incurred"])
+        new_frame, claims, rec = apply_claims_edit(
+            frame, 0, "cumulative_incurred", self.old + 1000
+        )
+        self.state.claims_frame, self.state.claims = new_frame, claims
+        self.state.edit_log.append(rec)
+        self.state.results_stale = True
+
+    def _run(self):
+        page = results_page.build_results_page(self.state)
+        _find(page, "Button", "Run pricing").clicks += 1
+        return page
+
+    def test_save_blocked_when_stale(self):
+        self._edit_and_run()
+        result = results_page._save_current(self.state, "x")
+        self.assertEqual(result, STALE_TEXT)
+        page = results_page.build_results_page(self.state)
+        self.assertEqual(_find(page, "Alert").object, STALE_TEXT)
+        # Run clears the flag and then save succeeds.
+        self._run()
+        self.assertFalse(self.state.results_stale)
+        self.assertIsInstance(results_page._save_current(self.state, "x"), int)
+
+    def test_save_persists_original_and_log(self):
+        self._edit_and_run()
+        self._run()
+        vid = results_page._save_current(self.state, "v1")
+        self.assertIsInstance(vid, int)
+        original = load_original(self.db, vid)
+        orig_val = original.claims[0].to_dict()["claims_development_history"][
+            "cumulative_dev_incurred"
+        ]
+        self.assertIn(self.old, orig_val)
+        self.assertNotIn(self.old + 1000, orig_val)
+        self.assertEqual(len(edit_log_for(self.db, vid)), 1)
+
+    def test_export_has_editlog_sheet(self):
+        self._edit_and_run()
+        page = self._run()
+        export = _find(page, "FileDownload")
+        data = export.callback()
+        wb = openpyxl.load_workbook(io.BytesIO(data.getvalue()))
+        self.assertIn("EditLog", wb.sheetnames)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 from typing import Callable, Optional
 
@@ -9,6 +10,7 @@ import pandas as pd
 import panel as pn
 from bokeh.models.widgets.tables import NumberFormatter
 
+from app.audit import EditRecord
 from app.db import (
     DB_PATH,
     IncompatibleSnapshotError,
@@ -17,8 +19,9 @@ from app.db import (
     save_results,
     save_version,
 )
+from app.diagnostics import results_summary
 from app.service import run_pricing
-from app.state import WorkbenchState
+from app.state import STALE_TEXT, WorkbenchState
 from app.tables import make_table
 from pyre import Claims, ExperienceModelData, Exposures, RIContract
 from pyre.io_excel import write_experience_rating_results
@@ -29,6 +32,7 @@ from pyre.models.Experience.experience_preparer import (
     summarize_exposures_by_year,
 )
 
+EDIT_LOG_HEADERS = [f.name for f in dataclasses.fields(EditRecord)]
 AMOUNT = NumberFormatter(format="0,0", text_align="right")
 TITLES = {
     "layer_id": "Layer ID",
@@ -54,8 +58,78 @@ FORMATTERS = {
 }
 
 
+def _save_current(state: WorkbenchState, label: str) -> int | str:
+    """Save the current model as a new version; returns the new id or the refusal text.
+
+    Saves the last run's inputs when results exist (so saved inputs match saved results),
+    otherwise a draft of live state. The audit trail (original inputs + edit log) is
+    always attached.
+    """
+    if state.results_stale:
+        return STALE_TEXT
+    model_data = state.last_run_model_data
+    if state.results is not None and model_data is not None:
+        snapshot = ModelSnapshot(
+            claims=model_data.claims,
+            exposures=model_data.exposures,
+            contract_metadata=model_data.ri_contract.contract_meta_data,
+            layers=list(model_data.ri_contract.layers),
+        )
+    else:
+        snapshot = ModelSnapshot(
+            claims=state.claims,
+            exposures=state.exposures,
+            contract_metadata=state.contract_metadata,
+            layers=state.layers,
+        )
+    original = ModelSnapshot(
+        claims=state.original_claims or snapshot.claims,
+        exposures=state.original_exposures or snapshot.exposures,
+        contract_metadata=snapshot.contract_metadata,
+        layers=state.original_layers or snapshot.layers,
+    )
+    new_version_id = save_version(
+        DB_PATH,
+        snapshot,
+        label=label,
+        parent_id=state.loaded_version_id,
+        original=original,
+        edit_log=state.edit_log,
+    )
+    if model_data is not None and state.results is not None:
+        save_results(
+            DB_PATH,
+            new_version_id,
+            summarize_by_layer_year(model_data),
+            summarize_exposures_by_year(model_data),
+        )
+    return new_version_id
+
+
+def _summary_strip(state: WorkbenchState) -> pn.Row:
+    """KPI strip for the current results; empty when there are none."""
+    if state.results is None or state.results.by_layer_year.empty:
+        return pn.Row()
+    summary = results_summary(state.results)
+    total = sum(summary["total_ceded_incurred_by_layer"].values())
+    mean_lr = summary["mean_loss_ratio"]
+    year_range = summary["year_range"]
+    years_text = f"{year_range[0]}–{year_range[1]}" if year_range else "—"
+    return pn.Row(
+        pn.indicators.Number(label="Total ceded incurred", value=total, format="{value:,.0f}"),
+        pn.indicators.Number(
+            label="Mean loss ratio",
+            value=mean_lr if mean_lr is not None else 0.0,
+            format="{value:.1%}" if mean_lr is not None else "—",
+        ),
+        pn.pane.Markdown(f"**Years**: {years_text}"),
+    )
+
+
 def build_results_page(
-    state: WorkbenchState, on_save: Optional[Callable[[], None]] = None
+    state: WorkbenchState,
+    on_save: Optional[Callable[[], None]] = None,
+    on_run: Optional[Callable[[], None]] = None,
 ) -> pn.Column:
     status = pn.pane.Alert(
         "Load data and configure a contract, then run pricing.", alert_type="warning"
@@ -84,19 +158,22 @@ def build_results_page(
         exposures_table.value = state.results.exposures_by_year
         status.object = f"Showing cached results for loaded version #{state.loaded_version_id}."
         status.alert_type = "success"
+    summary_slot = pn.Row(_summary_strip(state))
+    if state.results_stale:
+        status.object = STALE_TEXT
+        status.alert_type = "warning"
 
-    # Holds the ExperienceModelData from the last *successful* run, so a
-    # click on "Export to Excel" always reflects the run that produced the
-    # tables on screen -- never whatever is currently (possibly unsaved, or
-    # since-changed) sitting in state.
-    last_run_model_data: list[ExperienceModelData] = []
+    # The ExperienceModelData from the last *successful* run lives on
+    # state.last_run_model_data, so a click on "Export to Excel" always
+    # reflects the run that produced the tables on screen -- never whatever
+    # is currently (possibly unsaved, or since-changed) sitting in state.
 
     def _export_results() -> io.BytesIO:
         buffer = io.BytesIO()
         # A loaded cached version with no live run this session exports
         # straight from its saved rows; a live run this session (whether or
         # not a version is also loaded) always reflects what's on screen.
-        if state.loaded_version_id is not None and not last_run_model_data:
+        if state.loaded_version_id is not None and state.last_run_model_data is None:
             try:
                 _snapshot, by_layer_year, exposures_by_year = load_version(
                     DB_PATH, state.loaded_version_id
@@ -121,7 +198,15 @@ def build_results_page(
                 sheet_name="ExposuresByYear",
             )
         else:
-            write_experience_rating_results(last_run_model_data[0], buffer)
+            assert state.last_run_model_data is not None
+            write_experience_rating_results(state.last_run_model_data, buffer)
+        if state.edit_log:
+            write_table(
+                headers=EDIT_LOG_HEADERS,
+                rows=[list(rec.to_row()) for rec in state.edit_log],
+                path=buffer,
+                sheet_name="EditLog",
+            )
         buffer.seek(0)
         return buffer
 
@@ -157,6 +242,7 @@ def build_results_page(
             state.results = run_pricing(claims, exposures, contract)
             results_table.value = state.results.by_layer_year
             exposures_table.value = state.results.exposures_by_year
+            summary_slot[:] = [_summary_strip(state)]
             return model_data
         except NotImplementedError as exc:
             status.object = f"Unsupported layer configuration: {exc}"
@@ -184,57 +270,26 @@ def build_results_page(
         model_data = _run_pricing_and_refresh(state.claims, state.exposures, contract)
         if model_data is None:
             return
+        state.last_run_model_data = model_data
+        state.results_stale = False
         status.object = "Pricing run complete. See the tables below."
         status.alert_type = "success"
-        last_run_model_data[:] = [model_data]
         export_button.visible = True
+        if on_run is not None:
+            on_run()
 
     def _on_save_version(_event):
-        # Only a live run this session has an ExperienceModelData to derive
-        # results from -- a draft-only save (no run yet) saves inputs alone.
-        has_results_to_save = state.results is not None and last_run_model_data
-        if has_results_to_save:
-            # Build the snapshot from the *same* model_data that produced the
-            # results being saved alongside it -- not live state, which may
-            # have been edited (e.g. on "Configure contract") since that run.
-            # This guarantees the saved inputs_blob always matches its own
-            # saved results; there is no drift to be internally inconsistent.
-            model_data = last_run_model_data[0]
-            snapshot = ModelSnapshot(
-                claims=model_data.claims,
-                exposures=model_data.exposures,
-                contract_metadata=model_data.ri_contract.contract_meta_data,
-                layers=list(model_data.ri_contract.layers),
-            )
-        else:
-            # No results to pair the snapshot with, so nothing to be
-            # inconsistent with -- a plain draft save of live state.
-            snapshot = ModelSnapshot(
-                claims=state.claims,
-                exposures=state.exposures,
-                contract_metadata=state.contract_metadata,
-                layers=state.layers,
-            )
-        new_version_id = save_version(
-            DB_PATH,
-            snapshot,
-            label=version_label_input.value,
-            parent_id=state.loaded_version_id,
-        )
-        if has_results_to_save:
-            model_data = last_run_model_data[0]
-            save_results(
-                DB_PATH,
-                new_version_id,
-                summarize_by_layer_year(model_data),
-                summarize_exposures_by_year(model_data),
-            )
-        state.loaded_version_id = new_version_id
+        result = _save_current(state, version_label_input.value)
+        if isinstance(result, str):
+            status.object = result
+            status.alert_type = "warning"
+            return
+        state.loaded_version_id = result
         recalculate_button.visible = True
         # A draft-only save has no results to export -- only switch the
         # export button on when results were actually saved alongside it.
-        export_button.visible = bool(has_results_to_save)
-        status.object = f"Saved version #{new_version_id}."
+        export_button.visible = state.results is not None and state.last_run_model_data is not None
+        status.object = f"Saved version #{result}."
         status.alert_type = "success"
         if on_save is not None:
             on_save()
@@ -271,7 +326,7 @@ def build_results_page(
         model_data = _run_pricing_and_refresh(snapshot.claims, snapshot.exposures, contract)
         if model_data is None:
             return
-        last_run_model_data[:] = [model_data]
+        state.last_run_model_data = model_data
         save_results(
             DB_PATH,
             state.loaded_version_id,
@@ -292,6 +347,7 @@ def build_results_page(
         "## Pricing results",
         run_button,
         status,
+        summary_slot,
         "### Ceded loss by layer and modelling year",
         results_table,
         "### Exposures by modelling year",

@@ -15,7 +15,16 @@ import pandas as pd
 from app.audit import EditRecord
 from app.frames import claims_to_frame, exposures_to_frame
 from app.service import PricingResults
-from pyre import Claims, Exposures, RIContract, RIContractMetadata, RILayer
+from pyre import (
+    Claims,
+    ExperienceModelData,
+    Exposures,
+    RIContract,
+    RIContractMetadata,
+    RILayer,
+)
+
+STALE_TEXT = "Inputs changed since the last run — re-run pricing before saving."
 
 
 @dataclass
@@ -33,6 +42,7 @@ class WorkbenchState:
     exposures_frame: Optional[pd.DataFrame] = None
     edit_log: list[EditRecord] = field(default_factory=list)
     results_stale: bool = False
+    last_run_model_data: Optional[ExperienceModelData] = None
 
     def set_loaded_data(
         self, claims: Optional[Claims] = None, exposures: Optional[Exposures] = None
