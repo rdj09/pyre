@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Optional
 
+import numpy as np
 import pandas as pd
 
 from app.frames import claims_to_frame, exposures_to_frame
@@ -108,6 +109,8 @@ def _user() -> str:
 
 
 def _to_jsonable(value: Any) -> Any:
+    if value is pd.NaT:  # NaT is a datetime subclass whose isoformat() is "NaT"
+        return None
     if isinstance(value, Enum):
         return value.name
     if isinstance(value, (datetime, date)):
@@ -181,7 +184,7 @@ def _coerce_date(column: str, value: Any) -> date:
 
 
 def _coerce_bool(column: str, value: Any) -> bool:
-    if isinstance(value, bool) or type(value).__name__ == "bool_":
+    if isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, str):
         s = value.strip().lower()
@@ -203,10 +206,15 @@ def _coerce_enum(column: str, enum_cls: type[Enum], value: Any) -> Enum:
 
 
 def _coerce_float(name: str, value: Any) -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"Invalid number for {name}: {value!r} (a true/false value)")
     try:
-        return float(value)
+        result = float(value)
     except (ValueError, TypeError) as exc:
         raise ValueError(f"Invalid number for {name}: {value!r}") from exc
+    if not math.isfinite(result):
+        raise ValueError(f"Invalid number for {name}: {value!r} (must be a finite number)")
+    return result
 
 
 def _coerce_frame_value(column: str, value: Any) -> Any:

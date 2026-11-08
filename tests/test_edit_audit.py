@@ -188,6 +188,28 @@ class TestEditAudit(unittest.TestCase):
         self.assertEqual([r.entity for r in s.edit_log], ["claims"])
         self.assertEqual(s.layers[0].occurrence_limit, self.layer.occurrence_limit)
 
+    def test_nat_encodes_as_null(self):
+        import pandas as pd
+
+        rec = EditRecord("claims", "C|12", "loss_date", pd.NaT, date(2021, 1, 1), "t", "u")
+        self.assertEqual(rec.to_row()["old_value"], "null")
+        self.assertIsNone(EditRecord.from_row(rec.to_row()).old_value)
+
+    def test_non_finite_and_bool_numbers_rejected(self):
+        import numpy as np
+
+        for bad in (float("nan"), float("inf"), "-inf", True, np.bool_(False)):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "cumulative_paid"):
+                    apply_claims_edit(self.frame, 0, "cumulative_paid", bad)
+                with self.assertRaisesRegex(ValueError, "occurrence_limit"):
+                    apply_layer_edit([self.layer], 1, "occurrence_limit", bad)
+        # A numpy bool (what Panel converts a bool-column edit to) is still a valid boolean.
+        current = bool(self.frame.at[0, "claim_in_xs_of_deductible"])
+        flipped = np.bool_(not current)
+        _, _, rec = apply_claims_edit(self.frame, 0, "claim_in_xs_of_deductible", flipped)
+        self.assertIs(rec.new_value, not current)
+
     def test_set_loaded_data_clears_entity_log(self):
         s = self.state
         s.edit_log.append(EditRecord("claims", "k", "status", "a", "b", "t", "u"))
