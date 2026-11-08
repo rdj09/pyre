@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 
 import pandas as pd
 
+from app.frames import claims_to_frame, exposures_to_frame
 from app.service import claims_from_frame, exposures_from_frame
 from pyre import Claims, Exposures
 from pyre.enums import ContractType, ExposureBasis
@@ -378,3 +379,58 @@ def apply_layer_edit(
         edited_by=_user(),
     )
     return new_layers, record
+
+
+def _claims_lookup(claims: Any, key: str, field: str) -> Any:
+    frame = claims_to_frame(claims)
+    claim_id, month = key.rsplit("|", 1)
+    hit = frame[
+        (frame["claim_id"].astype(str) == claim_id) & (frame["development_month"] == int(month))
+    ]
+    return None if hit.empty else hit.iloc[0][field]
+
+
+def _exposures_lookup(exposures: Any, key: str, field: str) -> Any:
+    frame = exposures_to_frame(exposures)
+    hit = frame[frame["exposure_id"].astype(str) == key]
+    return None if hit.empty else hit.iloc[0][field]
+
+
+def _layers_lookup(layers: Any, key: str, field: str) -> Any:
+    layer = next((lyr for lyr in layers if str(lyr.layer_id) == key), None)
+    return None if layer is None else getattr(layer, field)
+
+
+def original_vs_current_rows(original: Any, current: Any, edit_log: Any) -> list[dict]:
+    """One row per logged (entity, record_key, field): original vs current value as JSON text.
+
+    ``original`` / ``current`` are snapshots exposing ``claims``, ``exposures`` and ``layers``.
+    A record missing from a snapshot shows ``null``.
+    """
+    lookups = {
+        "claims": _claims_lookup,
+        "exposures": _exposures_lookup,
+        "layers": _layers_lookup,
+    }
+    seen: set[tuple[str, str, str]] = set()
+    rows: list[dict] = []
+    for rec in edit_log:
+        ident = (rec.entity, rec.record_key, rec.field)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        values = []
+        for snap in (original, current):
+            data = getattr(snap, rec.entity)
+            value = None if data is None else lookups[rec.entity](data, rec.record_key, rec.field)
+            values.append(json.dumps(_to_jsonable(value)))
+        rows.append(
+            {
+                "entity": rec.entity,
+                "record_key": rec.record_key,
+                "field": rec.field,
+                "original_value": values[0],
+                "current_value": values[1],
+            }
+        )
+    return rows

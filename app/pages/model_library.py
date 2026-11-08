@@ -13,18 +13,23 @@ an existing version, so it does not call `on_change`.
 
 from __future__ import annotations
 
+import copy
 from typing import Callable, Optional, cast
 
 import pandas as pd
 import panel as pn
 
+from app.audit import original_vs_current_rows
 from app.db import (
     DB_PATH,
     IncompatibleSnapshotError,
     VersionSummary,
     copy_version,
     delete_version,
+    edit_counts,
+    edit_log_for,
     list_versions,
+    load_original,
     load_version,
     set_final,
 )
@@ -40,6 +45,7 @@ CATALOG_COLUMNS = [
     "inception_date",
     "expiration_date",
     "created_at",
+    "edits",
 ]
 
 CATALOG_TITLES = {
@@ -50,11 +56,30 @@ CATALOG_TITLES = {
     "inception_date": "Inception",
     "expiration_date": "Expiration",
     "created_at": "Created",
+    "edits": "Edits",
 }
 
+LOG_COLUMNS = [
+    "entity",
+    "record_key",
+    "field",
+    "old_value",
+    "new_value",
+    "edited_at",
+    "edited_by",
+]
+DIFF_COLUMNS = ["entity", "record_key", "field", "original_value", "current_value"]
 
-def _summaries_to_frame(summaries: list[VersionSummary]) -> pd.DataFrame:
-    rows = [{col: getattr(summary, col) for col in CATALOG_COLUMNS} for summary in summaries]
+
+def _summaries_to_frame(
+    summaries: list[VersionSummary], counts: Optional[dict[int, int]] = None
+) -> pd.DataFrame:
+    counts = counts or {}
+    rows = []
+    for summary in summaries:
+        row = {col: getattr(summary, col) for col in CATALOG_COLUMNS if col != "edits"}
+        row["edits"] = counts.get(summary.id, 0)
+        rows.append(row)
     return pd.DataFrame(rows, columns=CATALOG_COLUMNS)
 
 
@@ -63,6 +88,36 @@ def _version_options(summaries: list[VersionSummary]) -> dict[str, int]:
     # version id actually needed by load_version/copy_version/etc. -- no
     # string-parsing of the selected label required.
     return {f"{summary.id}: {summary.label}": summary.id for summary in summaries}
+
+
+def _load_into_state(state: WorkbenchState, version_id: int) -> None:
+    """Load a saved version (working copy, original, edit log, cached results) into state."""
+    snapshot, by_layer_year, exposures_by_year = load_version(DB_PATH, version_id)
+    original = load_original(DB_PATH, version_id)
+    edit_log = edit_log_for(DB_PATH, version_id)
+    # Sets the frames from the *working* copy (so page seeding never re-baselines);
+    # the originals are then overwritten from the stored original snapshot.
+    state.set_loaded_data(claims=snapshot.claims, exposures=snapshot.exposures)
+    state.original_claims = original.claims
+    state.original_exposures = original.exposures
+    state.original_layers = [copy.deepcopy(layer) for layer in original.layers]
+    state.edit_log = edit_log
+    state.contract_metadata = snapshot.contract_metadata
+    state.layers = snapshot.layers
+    state.loaded_version_id = version_id
+    state.clear_last_run()
+    state.results_stale = False
+    if by_layer_year or exposures_by_year:
+        state.results = PricingResults(
+            by_layer_year=pd.DataFrame(by_layer_year),
+            exposures_by_year=pd.DataFrame(exposures_by_year),
+        )
+    else:
+        state.results = None
+
+
+def _log_frame(log) -> pd.DataFrame:
+    return pd.DataFrame([rec.to_row() for rec in log], columns=LOG_COLUMNS)
 
 
 def build_model_library_page(
@@ -78,11 +133,13 @@ def build_model_library_page(
 
     count_pane = pn.pane.Markdown(f"{len(summaries)} saved version(s)")
     catalog_table = make_table(
-        _summaries_to_frame(summaries),
+        _summaries_to_frame(summaries, edit_counts(DB_PATH)),
         name="Saved versions",
         titles=CATALOG_TITLES,
     )
     version_select = pn.widgets.Select(name="Version", options=_version_options(summaries))
+    log_table = make_table(_log_frame([]), name="Edit log")
+    diff_table = make_table(pd.DataFrame(columns=DIFF_COLUMNS), name="Original vs edited")
     mark_final_checkbox = pn.widgets.Checkbox(name="Mark as final", value=False)
     copy_label_input = pn.widgets.TextInput(name="New label (for Copy)", value="")
 
@@ -96,9 +153,25 @@ def build_model_library_page(
 
     def _refresh_catalog() -> None:
         refreshed = list_versions(DB_PATH)
-        catalog_table.value = _summaries_to_frame(refreshed)
+        catalog_table.value = _summaries_to_frame(refreshed, edit_counts(DB_PATH))
         count_pane.object = f"{len(refreshed)} saved version(s)"
         version_select.options = _version_options(refreshed)
+        _refresh_audit_views()
+
+    def _refresh_audit_views(*_events) -> None:
+        version_id = _selected_id()
+        if version_id is None:
+            log_table.value = _log_frame([])
+            diff_table.value = pd.DataFrame(columns=DIFF_COLUMNS)
+            return
+        log = edit_log_for(DB_PATH, version_id)
+        log_table.value = _log_frame(log)
+        try:
+            current, _, _ = load_version(DB_PATH, version_id)
+            rows = original_vs_current_rows(load_original(DB_PATH, version_id), current, log)
+        except IncompatibleSnapshotError:
+            rows = []
+        diff_table.value = pd.DataFrame(rows, columns=DIFF_COLUMNS)
 
     def _on_load(_event):
         version_id = _selected_id()
@@ -107,24 +180,11 @@ def build_model_library_page(
             status.alert_type = "warning"
             return
         try:
-            snapshot, by_layer_year, exposures_by_year = load_version(DB_PATH, version_id)
+            _load_into_state(state, version_id)
         except IncompatibleSnapshotError as exc:
             status.object = str(exc)
             status.alert_type = "danger"
             return
-        state.claims = snapshot.claims
-        state.exposures = snapshot.exposures
-        state.contract_metadata = snapshot.contract_metadata
-        state.layers = snapshot.layers
-        state.loaded_version_id = version_id
-        state.clear_last_run()
-        if by_layer_year or exposures_by_year:
-            state.results = PricingResults(
-                by_layer_year=pd.DataFrame(by_layer_year),
-                exposures_by_year=pd.DataFrame(exposures_by_year),
-            )
-        else:
-            state.results = None
         status.object = f"Loaded version #{version_id}. See tabs 1-3 for the loaded contract."
         status.alert_type = "success"
         on_load()
@@ -180,6 +240,8 @@ def build_model_library_page(
         status.object = f"Version #{version_id} marked {final_word}."
         status.alert_type = "success"
 
+    version_select.param.watch(_refresh_audit_views, "value")
+    _refresh_audit_views()
     load_button.on_click(_on_load)
     copy_button.on_click(_on_copy)
     delete_button.on_click(_on_delete)
@@ -192,4 +254,8 @@ def build_model_library_page(
         pn.Row(version_select, mark_final_checkbox, mark_final_button),
         pn.Row(load_button, copy_label_input, copy_button, delete_button),
         status,
+        "### Edit log",
+        log_table,
+        "### Original vs edited",
+        diff_table,
     )
