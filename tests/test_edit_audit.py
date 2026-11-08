@@ -58,11 +58,46 @@ class TestEditAudit(unittest.TestCase):
         self.assertEqual(rec.new_value, "Closed")
 
     def test_original_untouched(self):
-        before = self.frame.copy(deep=True)
-        orig_hist = copy.deepcopy(self.state.original_claims[0].to_dict())
-        apply_claims_edit(self.frame, 0, "cumulative_paid", 123.0)
-        self.assertTrue(self.frame.equals(before))
-        self.assertEqual(self.state.original_claims[0].to_dict(), orig_hist)
+        from app.frames import claims_to_frame
+        from app.pages.data_loading import _handle_claims_edit
+
+        s = self.state
+        orig_dict = copy.deepcopy([c.to_dict() for c in s.original_claims])
+        orig_frame = claims_to_frame(s.original_claims)
+        self.assertIsNone(_handle_claims_edit(s, 0, "cumulative_paid", 123.0))
+        self.assertIsNone(_handle_claims_edit(s, 0, "status", "Closed"))
+        self.assertIsNot(s.claims, s.original_claims)
+        self.assertEqual(claims_to_frame(s.claims).at[0, "cumulative_paid"], 123.0)
+        self.assertEqual([c.to_dict() for c in s.original_claims], orig_dict)
+        self.assertTrue(claims_to_frame(s.original_claims).equals(orig_frame))
+
+    def test_original_exposures_untouched(self):
+        from app.frames import exposures_to_frame
+        from app.pages.data_loading import _handle_exposures_edit
+
+        s = self.state
+        orig_frame = exposures_to_frame(s.original_exposures)
+        self.assertIsNone(_handle_exposures_edit(s, 0, "exposure_value", 4321.0))
+        self.assertIsNot(s.exposures, s.original_exposures)
+        self.assertEqual(exposures_to_frame(s.exposures).at[0, "exposure_value"], 4321.0)
+        self.assertTrue(exposures_to_frame(s.original_exposures).equals(orig_frame))
+
+    def test_edit_after_revert_does_not_mutate_original(self):
+        from app.frames import claims_to_frame, exposures_to_frame
+        from app.pages.data_loading import _handle_claims_edit, _handle_exposures_edit
+
+        s = self.state
+        orig_claims = claims_to_frame(s.original_claims)
+        orig_exposures = exposures_to_frame(s.original_exposures)
+        _handle_claims_edit(s, 0, "cumulative_paid", 1.0)
+        _handle_exposures_edit(s, 0, "exposure_value", 2.0)
+        s.revert_all_edits()
+        self.assertIsNone(_handle_claims_edit(s, 0, "cumulative_paid", 3.0))
+        self.assertIsNone(_handle_exposures_edit(s, 0, "exposure_value", 4.0))
+        self.assertEqual(len(s.edit_log), 2)
+        self.assertTrue(claims_to_frame(s.original_claims).equals(orig_claims))
+        self.assertTrue(exposures_to_frame(s.original_exposures).equals(orig_exposures))
+        self.assertEqual(claims_to_frame(s.claims).at[0, "cumulative_paid"], 3.0)
 
     def test_bad_date_rejected_frame_unchanged(self):
         before = self.frame.copy(deep=True)
