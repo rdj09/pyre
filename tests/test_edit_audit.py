@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 from datetime import date
 from pathlib import Path
@@ -11,6 +12,7 @@ from app.audit import (
     apply_claims_edit,
     apply_exposures_edit,
     apply_layer_edit,
+    original_vs_current_rows,
 )
 from app.service import build_layer, parse_claims_csv, parse_exposures_csv
 from app.state import WorkbenchState
@@ -163,6 +165,19 @@ class TestEditAudit(unittest.TestCase):
         self.assertIs(s.claims, s.original_claims)
         self.assertNotEqual(s.claims_frame.at[0, "status"], "Closed")
         self.assertEqual(s.layers[0].occurrence_limit, self.layer.occurrence_limit)
+
+    def test_added_layer_row_in_original_vs_current(self):
+        from types import SimpleNamespace
+
+        added = build_layer({"layer_id": 2, "layer_type": "EXCESS_OF_LOSS"})
+        rec = EditRecord("layers", "2", "__added__", None, added.to_dict(), "t", "u")
+        original = SimpleNamespace(claims=None, exposures=None, layers=[self.layer])
+        current = SimpleNamespace(claims=None, exposures=None, layers=[self.layer, added])
+        (row,) = original_vs_current_rows(original, current, [rec])
+        self.assertEqual(row["field"], "__added__")
+        self.assertEqual(row["original_value"], "null")
+        self.assertEqual(json.loads(row["current_value"])["layer_id"], 2)
+        self.assertEqual(json.loads(row["current_value"])["layer_type"], "EXCESS_OF_LOSS")
 
     def test_set_loaded_data_clears_entity_log(self):
         s = self.state

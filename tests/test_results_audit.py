@@ -11,6 +11,8 @@ from app.audit import apply_claims_edit
 from app.db import edit_log_for, init_db, load_original, load_version
 from app.pages import model_library
 from app.pages import results as results_page
+from app.pages.contract_config import build_contract_config_page
+from app.pages.data_loading import build_data_loading_page
 from app.service import parse_claims_csv, parse_exposures_csv
 from app.state import STALE_TEXT, WorkbenchState
 from pyre import RIContractMetadata, RILayer
@@ -149,6 +151,72 @@ class TestResultsAudit(unittest.TestCase):
         self.assertFalse(export.visible)
         self.assertEqual(export.callback().getvalue(), b"")
         self.assertEqual(_find(page, "Alert").object, STALE_TEXT)
+
+
+class TestInputsChangedAfterRun(unittest.TestCase):
+    """Ruling K: any input change after a run marks results stale and drops the run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "wb.db"
+        init_db(self.db)
+        patcher = mock.patch("app.pages.results.DB_PATH", self.db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.state = _state()
+        page = results_page.build_results_page(self.state)
+        _find(page, "Button", "Run pricing").clicks += 1
+        self.assertFalse(self.state.results_stale)
+        self.assertIsNotNone(self.state.last_run_model_data)
+        self.calls = []
+
+    def _on_edit(self, reverted=False):
+        self.calls.append(reverted)
+
+    def _assert_refused(self):
+        self.assertTrue(self.state.results_stale)
+        self.assertIsNone(self.state.last_run_model_data)
+        self.assertEqual(results_page._save_current(self.state, "x"), STALE_TEXT)
+
+    def test_mark_inputs_changed(self):
+        self.state.mark_inputs_changed()
+        self._assert_refused()
+
+    def test_claims_upload_after_run_refuses_save(self):
+        page = build_data_loading_page(self.state, on_edit=self._on_edit)
+        _find(page, "FileInput", "Claims CSV").value = (DEMO / "claims_demo.csv").read_bytes()
+        self._assert_refused()
+        self.assertEqual(self.calls, [True])
+
+    def test_exposures_upload_after_run_refuses_save(self):
+        page = build_data_loading_page(self.state, on_edit=self._on_edit)
+        data = (DEMO / "exposures_demo.csv").read_bytes()
+        _find(page, "FileInput", "Exposures CSV").value = data
+        self._assert_refused()
+        self.assertEqual(self.calls, [True])
+
+    def test_load_demo_after_run_refuses_save(self):
+        page = build_data_loading_page(self.state, on_edit=self._on_edit)
+        _find(page, "Button", "Load demo data").clicks += 1
+        self._assert_refused()
+        self.assertEqual(self.calls, [True])
+
+    def test_add_layer_after_run_refuses_save(self):
+        page = build_contract_config_page(self.state, on_edit=self._on_edit)
+        _find(page, "Button", "Add layer").clicks += 1
+        self._assert_refused()
+        self.assertEqual(self.calls, [False])
+
+    def test_save_contract_metadata_after_run_refuses_save(self):
+        page = build_contract_config_page(self.state, on_edit=self._on_edit)
+        _find(page, "Button", "Save contract metadata").clicks += 1
+        self._assert_refused()
+        self.assertEqual(self.calls, [False])
+
+    def test_revert_after_run_refuses_save(self):
+        self.state.revert_all_edits()
+        self._assert_refused()
 
 
 if __name__ == "__main__":

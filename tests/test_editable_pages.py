@@ -256,19 +256,59 @@ class TestLayers(unittest.TestCase):
         self.assertEqual(table.value.at[0, "layer_name"], "Renamed")
         self.assertEqual(calls, [False])
 
-    def test_revert_restores_layer_values_and_keeps_added_layer(self):
+    def test_setup_phase_added_layer_kept_through_revert(self):
+        # No layer baseline yet: an added layer is setup, not an edit.
+        state = WorkbenchState(layers=[_layer()])
+        page = build_contract_config_page(state)
+        _find(page, "name", "Add layer").clicks += 1
+        self.assertEqual(len(state.layers), 2)
+        self.assertIsNone(state.original_layers)
+        self.assertEqual(state.edit_log, [])
+        state.revert_all_edits()
+        self.assertEqual(len(state.layers), 2)
+
+    def test_post_baseline_added_layer_logged_and_reverted(self):
         state = WorkbenchState(layers=[_layer()])
         page = build_contract_config_page(state)
         table = _find(page, "name", "Layers")
         browser_edit(table, 0, "occurrence_limit", 300_000.0)
         _find(page, "name", "Add layer").clicks += 1
         self.assertEqual(len(state.layers), 2)
-        added_name = state.layers[1].layer_name
+        self.assertEqual(len(state.original_layers), 1)
+        rec = state.edit_log[-1]
+        self.assertEqual(
+            (rec.entity, rec.record_key, rec.field, rec.old_value),
+            ("layers", str(state.layers[1].layer_id), "__added__", None),
+        )
+        self.assertEqual(rec.new_value, state.layers[1].to_dict())
+        self.assertEqual(len(table.value), 2)
         state.revert_all_edits()
-        self.assertEqual(len(state.layers), 2)
+        self.assertEqual(len(state.layers), 1)
         self.assertEqual(state.layers[0].occurrence_limit, 200_000.0)
-        self.assertEqual(state.layers[1].layer_name, added_name)
         self.assertEqual(state.edit_log, [])
+
+    def test_added_layer_on_loaded_version_snapshots_baseline(self):
+        state = WorkbenchState(layers=[_layer()], loaded_version_id=7)
+        page = build_contract_config_page(state)
+        _find(page, "name", "Add layer").clicks += 1
+        self.assertEqual([lyr.layer_id for lyr in state.original_layers], [1])
+        self.assertEqual([r.field for r in state.edit_log], ["__added__"])
+
+    def test_duplicate_layer_id_rejected(self):
+        state = WorkbenchState(layers=[_layer()])
+        calls = []
+        page = build_contract_config_page(
+            state, on_edit=lambda reverted=False: calls.append(reverted)
+        )
+        next(o for o in page.select() if getattr(o, "name", None) == "Layer ID").value = 1
+        _find(page, "name", "Add layer").clicks += 1
+        alert = next(o for o in page if hasattr(o, "alert_type"))
+        self.assertEqual(alert.alert_type, "danger")
+        self.assertIn("1", alert.object)
+        self.assertEqual(len(state.layers), 1)
+        self.assertEqual(state.edit_log, [])
+        self.assertFalse(state.results_stale)
+        self.assertEqual(calls, [])
 
     def test_successful_edit_resets_danger_alert(self):
         state = WorkbenchState(layers=[_layer()])

@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import copy
+import getpass
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Optional
 
 import panel as pn
 from bokeh.models.widgets.tables import NumberFormatter
 
-from app.audit import LAYERS_EDITABLE, apply_layer_edit
+from app.audit import ADDED_FIELD, LAYERS_EDITABLE, EditRecord, apply_layer_edit
 from app.frames import layers_to_frame
 from app.service import build_contract_metadata, build_layer
 from app.state import WorkbenchState
@@ -61,7 +62,34 @@ def _handle_layer_edit(state: WorkbenchState, row: int, column: str, value) -> O
             state.original_layers = [copy.deepcopy(layer) for layer in state.layers]
         state.layers = new_layers
         state.edit_log.append(record)
-        state.results_stale = True
+        state.mark_inputs_changed()
+    return None
+
+
+def _handle_add_layer(state: WorkbenchState, layer: RILayer) -> Optional[str]:
+    """Append ``layer`` to ``state``; return an error (duplicate id) or None.
+
+    Ruling L: while no layer baseline exists an added layer is setup (not logged). Once one
+    exists it is an edit: logged as ``__added__`` and removed again by "Revert all edits".
+    """
+    if any(existing.layer_id == layer.layer_id for existing in state.layers):
+        return f"Layer ID {layer.layer_id} is already used -- choose a different Layer ID."
+    if state.has_layer_baseline():
+        if state.original_layers is None:
+            state.original_layers = [copy.deepcopy(lyr) for lyr in state.layers]
+        state.edit_log.append(
+            EditRecord(
+                entity="layers",
+                record_key=str(layer.layer_id),
+                field=ADDED_FIELD,
+                old_value=None,
+                new_value=layer.to_dict(),
+                edited_at=datetime.now(timezone.utc).isoformat(),
+                edited_by=getpass.getuser(),
+            )
+        )
+    state.layers.append(layer)
+    state.mark_inputs_changed()
     return None
 
 
@@ -166,13 +194,18 @@ def build_contract_config_page(
             "signed_line": signed_line.value,
             "sum_insured": sum_insured.value or None,
         }
-        state.layers.append(build_layer(form))
-        if state.original_layers is not None:
-            # An added layer is not an edit: keep it through "Revert all edits".
-            state.original_layers.append(copy.deepcopy(state.layers[-1]))
+        error = _handle_add_layer(state, build_layer(form))
+        if error:
+            status.object = error
+            status.alert_type = "danger"
+            return
         layer_table.value = layers_to_frame(state.layers)
         layer_id.value = layer_id.value + 1
         layer_name.value = f"Layer {layer_id.value}"
+        status.object = f"Layer {state.layers[-1].layer_id} added."
+        status.alert_type = "success"
+        if on_edit is not None:
+            on_edit(False)
 
     def _on_save_contract(_event):
         form = {
@@ -186,6 +219,7 @@ def build_contract_config_page(
             "expiration_date": expiration_date.value,
         }
         state.contract_metadata = build_contract_metadata(form)
+        state.mark_inputs_changed()
         if state.layers:
             status.object = (
                 f"Contract '{contract_id.value}' saved with {len(state.layers)} layer(s). "
@@ -198,6 +232,8 @@ def build_contract_config_page(
                 "add at least one layer above before running pricing."
             )
             status.alert_type = "warning"
+        if on_edit is not None:
+            on_edit(False)
 
     add_layer_button.on_click(_on_add_layer)
     save_contract_button.on_click(_on_save_contract)

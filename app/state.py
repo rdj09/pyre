@@ -73,7 +73,16 @@ class WorkbenchState:
         if self.original_layers is not None:
             self.layers = [copy.deepcopy(layer) for layer in self.original_layers]
         self.edit_log = []
+        self.mark_inputs_changed()
+
+    def mark_inputs_changed(self) -> None:
+        """Inputs changed: results are stale and the last run no longer matches them."""
         self.results_stale = True
+        self.clear_last_run()
+
+    def has_layer_baseline(self) -> bool:
+        """True once layer changes are audited (a layer was edited, or a version loaded)."""
+        return self.original_layers is not None or self.loaded_version_id is not None
 
     def clear_last_run(self) -> None:
         """Forget the live run so a newly loaded/deleted version is never mixed with it."""

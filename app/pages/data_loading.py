@@ -70,7 +70,7 @@ def _handle_claims_edit(
         state.claims_frame = new_frame
         state.claims = claims
         state.edit_log.append(record)
-        state.results_stale = True
+        state.mark_inputs_changed()
     return None
 
 
@@ -92,7 +92,7 @@ def _handle_exposures_edit(
         state.exposures_frame = new_frame
         state.exposures = exposures
         state.edit_log.append(record)
-        state.results_stale = True
+        state.mark_inputs_changed()
     return None
 
 
@@ -170,27 +170,35 @@ def build_data_loading_page(
             )
             status.alert_type = "warning"
 
+    def _after_load():
+        # New data replaces the inputs wholesale: any earlier run no longer matches them.
+        state.mark_inputs_changed()
+        _refresh_status()
+        _refresh_tables()
+        if on_edit is not None:
+            on_edit(True)
+
     def _on_claims_upload(_event):
         if claims_file.value is None:
             return
         try:
             state.set_loaded_data(claims=parse_claims_csv(io.BytesIO(claims_file.value)))
-            _refresh_status()
-            _refresh_tables()
         except ValueError as exc:
             status.object = f"Failed to load claims CSV: {exc}"
             status.alert_type = "danger"
+            return
+        _after_load()
 
     def _on_exposures_upload(_event):
         if exposures_file.value is None:
             return
         try:
             state.set_loaded_data(exposures=parse_exposures_csv(io.BytesIO(exposures_file.value)))
-            _refresh_status()
-            _refresh_tables()
         except ValueError as exc:
             status.object = f"Failed to load exposures CSV: {exc}"
             status.alert_type = "danger"
+            return
+        _after_load()
 
     def _on_load_demo(_event):
         try:
@@ -198,11 +206,11 @@ def build_data_loading_page(
                 claims=parse_claims_csv(DEMO_CLAIMS_CSV),
                 exposures=parse_exposures_csv(DEMO_EXPOSURES_CSV),
             )
-            _refresh_status()
-            _refresh_tables()
         except (ValueError, FileNotFoundError) as exc:
             status.object = f"Failed to load demo data: {exc}"
             status.alert_type = "danger"
+            return
+        _after_load()
 
     def _after_edit(table, frame_fn, error):
         if error:

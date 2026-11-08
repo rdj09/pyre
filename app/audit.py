@@ -49,6 +49,8 @@ EXPOSURES_EDITABLE: frozenset[str] = frozenset(
     }
 )
 LAYERS_EDITABLE: frozenset[str] = frozenset(RILayer.field_names()) - {"layer_id"}
+# ``EditRecord.field`` for a layer added once layer edits are audited (Ruling L).
+ADDED_FIELD = "__added__"
 
 # Per-development-row columns; every other editable claims column is claim-level and is
 # repeated on every row of the claim (claims_from_frame reads only the first row).
@@ -398,7 +400,11 @@ def _exposures_lookup(exposures: Any, key: str, field: str) -> Any:
 
 def _layers_lookup(layers: Any, key: str, field: str) -> Any:
     layer = next((lyr for lyr in layers if str(lyr.layer_id) == key), None)
-    return None if layer is None else getattr(layer, field)
+    if layer is None:
+        return None
+    if field == ADDED_FIELD:  # the whole added layer
+        return layer.to_dict()
+    return getattr(layer, field)
 
 
 def original_vs_current_rows(original: Any, current: Any, edit_log: Any) -> list[dict]:
