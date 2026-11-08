@@ -57,7 +57,11 @@ class TestDiagnostics(unittest.TestCase):
         frames = triangle_frames(self.claims, "incurred")
         expected = Triangle.from_claims(self.claims, value_type="incurred").get_latest_diagonal()
         got = dict(
-            zip(frames["latest_diagonal"]["origin_year"], frames["latest_diagonal"]["value"])
+            zip(
+                frames["latest_diagonal"]["origin_year"],
+                frames["latest_diagonal"]["value"],
+                strict=True,
+            )
         )
         self.assertEqual(got, expected)
 
