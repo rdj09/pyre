@@ -128,7 +128,10 @@ class TestResultsAudit(unittest.TestCase):
         wb = openpyxl.load_workbook(io.BytesIO(_find(page, "FileDownload").callback().getvalue()))
         sheet = wb["ByLayerYear"]
         header = [c.value for c in sheet[1]]
-        got = [dict(zip(header, [c.value for c in r], strict=True)) for r in sheet.iter_rows(min_row=2)]
+        got = [
+            dict(zip(header, [c.value for c in r], strict=True))
+            for r in sheet.iter_rows(min_row=2)
+        ]
         self.assertEqual(len(got), len(rows_b))
         for g, r in zip(got, rows_b, strict=True):
             for k in ("layer_id", "modelling_year", "ceded_incurred"):
