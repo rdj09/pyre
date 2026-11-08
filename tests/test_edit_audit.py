@@ -179,6 +179,15 @@ class TestEditAudit(unittest.TestCase):
         self.assertEqual(json.loads(row["current_value"])["layer_id"], 2)
         self.assertEqual(json.loads(row["current_value"])["layer_type"], "EXCESS_OF_LOSS")
 
+    def test_revert_keeps_log_of_entity_without_original(self):
+        s = WorkbenchState(layers=[self.layer], original_layers=[self.layer])
+        s.edit_log.append(EditRecord("claims", "C|12", "status", "a", "b", "t", "u"))
+        s.layers, lrec = apply_layer_edit(s.layers, 1, "occurrence_limit", 9.0)
+        s.edit_log.append(lrec)
+        s.revert_all_edits()
+        self.assertEqual([r.entity for r in s.edit_log], ["claims"])
+        self.assertEqual(s.layers[0].occurrence_limit, self.layer.occurrence_limit)
+
     def test_set_loaded_data_clears_entity_log(self):
         s = self.state
         s.edit_log.append(EditRecord("claims", "k", "status", "a", "b", "t", "u"))

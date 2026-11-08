@@ -63,16 +63,23 @@ class WorkbenchState:
             self.edit_log = [r for r in self.edit_log if r.entity != "exposures"]
 
     def revert_all_edits(self) -> None:
-        """Restore the working copies from the originals and clear the edit log."""
+        """Restore working copies from the originals; clear the log of the restored entities.
+
+        An entity with no original cannot be reverted, so its log entries are kept.
+        """
+        restored: set[str] = set()
         if self.original_claims is not None:
             self.claims = self.original_claims
             self.claims_frame = claims_to_frame(self.original_claims)
+            restored.add("claims")
         if self.original_exposures is not None:
             self.exposures = self.original_exposures
             self.exposures_frame = exposures_to_frame(self.original_exposures)
+            restored.add("exposures")
         if self.original_layers is not None:
             self.layers = [copy.deepcopy(layer) for layer in self.original_layers]
-        self.edit_log = []
+            restored.add("layers")
+        self.edit_log = [r for r in self.edit_log if r.entity not in restored]
         self.mark_inputs_changed()
 
     def mark_inputs_changed(self) -> None:

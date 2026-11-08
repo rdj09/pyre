@@ -18,6 +18,7 @@ from app.pages import model_library
 from app.pages import results as results_page
 from app.pages.data_loading import _handle_claims_edit
 from app.state import WorkbenchState
+from pyre import Claims
 from tests.test_results_audit import _find, _state
 
 
@@ -75,6 +76,31 @@ class TestModelLibraryAudit(unittest.TestCase):
         # Frames reflect the edited working copy, not the original.
         self.assertEqual(fresh.claims_frame.at[0, "cumulative_incurred"], 12345.0)
         self.assertEqual(fresh.claims_frame.at[0, "line_of_business"], "Marine")
+
+    def test_load_contract_only_version_replaces_session_data(self):
+        draft = WorkbenchState(contract_metadata=self.state.contract_metadata)
+        draft_id = results_page._save_current(draft, "contract-only draft")
+        session = _state()  # a demo session with data, a log and a baseline
+        _edit(session, 0, "cumulative_incurred", 5.0)
+        model_library._load_into_state(session, draft_id)
+        self.assertIsNone(session.claims)
+        self.assertIsNone(session.exposures)
+        self.assertIsNone(session.claims_frame)
+        self.assertIsNone(session.exposures_frame)
+        self.assertIsNone(session.original_claims)
+        self.assertIsNone(session.original_exposures)
+        self.assertEqual(session.layers, [])
+        self.assertEqual(session.original_layers, [])
+        self.assertEqual(session.edit_log, [])
+        self.assertIsNone(session.results)
+        self.assertEqual(session.loaded_version_id, draft_id)
+
+    def test_empty_original_claims_not_replaced(self):
+        state = _state()
+        state.original_claims = Claims([])
+        vid = results_page._save_current(state, "empty original")
+        self.assertIsInstance(vid, int)
+        self.assertEqual(len(load_original(self.db, vid).claims), 0)
 
     def test_catalog_has_edits_column(self):
         save_version(self.db, _snapshot(_state()), "plain")

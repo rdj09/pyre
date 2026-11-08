@@ -83,10 +83,13 @@ def _save_current(state: WorkbenchState, label: str) -> int | str:
             layers=state.layers,
         )
     original = ModelSnapshot(
-        claims=state.original_claims or snapshot.claims,
-        exposures=state.original_exposures or snapshot.exposures,
+        # ``is not None``, never ``or``: an empty Claims/Exposures/list is falsy.
+        claims=state.original_claims if state.original_claims is not None else snapshot.claims,
+        exposures=(
+            state.original_exposures if state.original_exposures is not None else snapshot.exposures
+        ),
         contract_metadata=snapshot.contract_metadata,
-        layers=state.original_layers or snapshot.layers,
+        layers=state.original_layers if state.original_layers is not None else snapshot.layers,
     )
     new_version_id = save_version(
         DB_PATH,

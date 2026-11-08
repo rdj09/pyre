@@ -33,6 +33,7 @@ from app.db import (
     load_version,
     set_final,
 )
+from app.frames import claims_to_frame, exposures_to_frame
 from app.service import PricingResults
 from app.state import WorkbenchState
 from app.tables import make_table
@@ -95,9 +96,15 @@ def _load_into_state(state: WorkbenchState, version_id: int) -> None:
     snapshot, by_layer_year, exposures_by_year = load_version(DB_PATH, version_id)
     original = load_original(DB_PATH, version_id)
     edit_log = edit_log_for(DB_PATH, version_id)
-    # Sets the frames from the *working* copy (so page seeding never re-baselines);
-    # the originals are then overwritten from the stored original snapshot.
-    state.set_loaded_data(claims=snapshot.claims, exposures=snapshot.exposures)
+    # A load REPLACES every field it owns -- including with None -- so nothing from the
+    # previous session survives. Frames come from the *working* copy (page seeding never
+    # re-baselines); the originals come from the stored original snapshot.
+    state.claims = snapshot.claims
+    state.exposures = snapshot.exposures
+    state.claims_frame = None if snapshot.claims is None else claims_to_frame(snapshot.claims)
+    state.exposures_frame = (
+        None if snapshot.exposures is None else exposures_to_frame(snapshot.exposures)
+    )
     state.original_claims = original.claims
     state.original_exposures = original.exposures
     state.original_layers = [copy.deepcopy(layer) for layer in original.layers]
