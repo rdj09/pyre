@@ -508,8 +508,6 @@ class TestJsonSnapshots(unittest.TestCase):
             _json_default(date(2022, 1, 1))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 def _audit_snapshot(incurred: float = 2000.0):
@@ -574,7 +572,7 @@ class TestEditAudit(unittest.TestCase):
         self.assertEqual(self._incurred(load_original(self.path, vid)), [2000.0])
 
     def test_copy_version_copies_original_and_log(self):
-        from app.db import _connect, copy_version, edit_log_for, save_version
+        from app.db import copy_version, edit_log_for, load_original, save_version
 
         recs = _records()
         vid = save_version(
@@ -583,10 +581,28 @@ class TestEditAudit(unittest.TestCase):
         )
         new_id = copy_version(self.path, vid, "copy")
         self.assertEqual(edit_log_for(self.path, new_id), recs)
+        self.assertEqual(
+            load_original(self.path, new_id).claims.to_dict(),
+            load_original(self.path, vid).claims.to_dict(),
+        )
+        self.assertEqual(self._incurred(load_original(self.path, new_id)), [2000.0])
+
+    def test_copy_version_failure_leaves_no_copied_row(self):
+        from unittest import mock
+
+        from app import db
+        from app.db import _connect, copy_version, save_version
+
+        vid = save_version(
+            self.path, _audit_snapshot(2500.0), "v1",
+            original=_audit_snapshot(2000.0), edit_log=_records(),
+        )
+        with mock.patch.object(
+            db.EditRecord, "to_row", side_effect=RuntimeError("boom")
+        ), self.assertRaises(RuntimeError):
+            copy_version(self.path, vid, "copy")
         with _connect(self.path) as conn:
-            a = conn.execute("SELECT original_inputs_blob FROM pricing_versions WHERE id = ?", (vid,)).fetchone()[0]
-            b = conn.execute("SELECT original_inputs_blob FROM pricing_versions WHERE id = ?", (new_id,)).fetchone()[0]
-        self.assertEqual(a, b)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pricing_versions").fetchone()[0], 1)
 
     def test_delete_cascades_only_own_log(self):
         from app.db import delete_version, edit_log_for, save_version
@@ -643,3 +659,7 @@ class TestEditAudit(unittest.TestCase):
         with _connect(self.path) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM pricing_versions").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM pricing_edit_log").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

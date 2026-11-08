@@ -417,31 +417,23 @@ def set_final(path: Path, version_id: int, is_final: bool) -> None:
 def copy_version(path: Path, version_id: int, new_label: str) -> int:
     snapshot, by_layer_year, exposures_by_year = load_version(path, version_id)
 
-    # Save the copied snapshot with the new label and parent_id pointing to the original
+    original = load_original(path, version_id)
+    log = edit_log_for(path, version_id)
+
+    # One transaction: version row, original snapshot and edit log commit together.
     new_version_id = save_version(
-        path, snapshot, label=new_label, parent_id=version_id, is_final=False
+        path,
+        snapshot,
+        label=new_label,
+        parent_id=version_id,
+        is_final=False,
+        original=original,
+        edit_log=log,
     )
 
     # If the original has results, copy them to the new version
     if by_layer_year or exposures_by_year:
         save_results(path, new_version_id, by_layer_year, exposures_by_year)
-
-    # Carry the audit trail: original blob byte-for-byte, log rows in seq order.
-    with _connect(path) as conn:
-        conn.execute(
-            "UPDATE pricing_versions SET original_inputs_blob = "
-            "(SELECT original_inputs_blob FROM pricing_versions WHERE id = ?) WHERE id = ?",
-            (version_id, new_version_id),
-        )
-        conn.execute(
-            "INSERT INTO pricing_edit_log ("
-            "version_id, seq, entity, record_key, field, old_value, new_value, "
-            "edited_at, edited_by"
-            ") SELECT ?, seq, entity, record_key, field, old_value, new_value, "
-            "edited_at, edited_by FROM pricing_edit_log WHERE version_id = ? ORDER BY seq",
-            (new_version_id, version_id),
-        )
-        conn.commit()
 
     return new_version_id
 
