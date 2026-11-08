@@ -114,6 +114,16 @@ class TestResultsAudit(unittest.TestCase):
         data = export.callback()
         wb = openpyxl.load_workbook(io.BytesIO(data.getvalue()))
         self.assertIn("EditLog", wb.sheetnames)
+        rows = list(wb["EditLog"].iter_rows(values_only=True))
+        self.assertEqual(list(rows[0]), results_page.EDIT_LOG_HEADERS)
+        self.assertEqual(len(rows), 2)
+        got = dict(zip(rows[0], rows[1], strict=True))
+        expected = self.state.edit_log[0].to_row()
+        self.assertEqual(got["entity"], "claims")
+        self.assertEqual(got["field"], "cumulative_incurred")
+        self.assertEqual(got["record_key"], expected["record_key"])
+        self.assertEqual(got["new_value"], expected["new_value"])
+        self.assertEqual(got["edited_by"], expected["edited_by"])
 
     def test_loading_cached_version_drops_stale_session_run(self):
         self._run()

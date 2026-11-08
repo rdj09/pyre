@@ -211,7 +211,7 @@ def build_results_page(
         if state.edit_log:
             write_table(
                 headers=EDIT_LOG_HEADERS,
-                rows=[list(rec.to_row()) for rec in state.edit_log],
+                rows=[[rec.to_row()[h] for h in EDIT_LOG_HEADERS] for rec in state.edit_log],
                 path=buffer,
                 sheet_name="EditLog",
             )
