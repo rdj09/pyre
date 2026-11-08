@@ -10,6 +10,7 @@ from bokeh.models.widgets.tables import NumberFormatter
 
 from app.service import build_contract_metadata, build_layer
 from app.state import WorkbenchState
+from app.tables import make_table
 from pyre.treaty import ClaimTriggerBasis, ContractType, IndexationClauseType
 
 SELECTABLE_LAYER_TYPES = [
@@ -105,10 +106,8 @@ def build_contract_config_page(state: WorkbenchState) -> pn.Column:
         }
         for layer in state.layers
     ]
-    layer_table = pn.widgets.Tabulator(
+    layer_table = make_table(
         pd.DataFrame(layer_rows, columns=LAYER_COLUMNS),
-        show_index=False,
-        disabled=True,
         name="Layers",
         titles=LAYER_TITLES,
         formatters=LAYER_FORMATTERS,

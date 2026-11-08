@@ -19,6 +19,7 @@ from app.db import (
 )
 from app.service import run_pricing
 from app.state import WorkbenchState
+from app.tables import make_table
 from pyre import Claims, ExperienceModelData, Exposures, RIContract
 from pyre.io_excel import write_experience_rating_results
 from pyre.io_excel._workbook import write_table
@@ -67,11 +68,11 @@ def build_results_page(
         button_type="default",
         visible=state.loaded_version_id is not None,
     )
-    results_table = pn.widgets.Tabulator(
-        pd.DataFrame(), show_index=False, disabled=True, titles=TITLES, formatters=FORMATTERS
+    results_table = make_table(
+        pd.DataFrame(), name="Results by layer-year", titles=TITLES, formatters=FORMATTERS
     )
-    exposures_table = pn.widgets.Tabulator(
-        pd.DataFrame(), show_index=False, disabled=True, titles=TITLES, formatters=FORMATTERS
+    exposures_table = make_table(
+        pd.DataFrame(), name="Exposures by year", titles=TITLES, formatters=FORMATTERS
     )
 
     # A version loaded elsewhere (the Saved Models tab) sets state.results

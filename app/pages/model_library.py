@@ -30,6 +30,7 @@ from app.db import (
 )
 from app.service import PricingResults
 from app.state import WorkbenchState
+from app.tables import make_table
 
 CATALOG_COLUMNS = [
     "label",
@@ -76,10 +77,9 @@ def build_model_library_page(
     summaries = list_versions(DB_PATH)
 
     count_pane = pn.pane.Markdown(f"{len(summaries)} saved version(s)")
-    catalog_table = pn.widgets.Tabulator(
+    catalog_table = make_table(
         _summaries_to_frame(summaries),
-        show_index=False,
-        disabled=True,
+        name="Saved versions",
         titles=CATALOG_TITLES,
     )
     version_select = pn.widgets.Select(name="Version", options=_version_options(summaries))

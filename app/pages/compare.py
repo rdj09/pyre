@@ -29,6 +29,7 @@ from app.db import (
     list_versions,
 )
 from app.state import WorkbenchState
+from app.tables import make_table
 
 LAYER_CHANGES_COLUMNS = [field.name for field in dataclasses.fields(LayerFieldChange)]
 RESULTS_CHANGES_COLUMNS = [field.name for field in dataclasses.fields(ResultsRowDiff)] + [
@@ -108,15 +109,11 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
     )
     compare_button = pn.widgets.Button(name="Compare", button_type="primary")
 
-    layer_changes_table = pn.widgets.Tabulator(
-        _empty_frame(LAYER_CHANGES_COLUMNS),
-        show_index=False,
-        disabled=True,
+    layer_changes_table = make_table(
+        _empty_frame(LAYER_CHANGES_COLUMNS), name="Layer changes"
     )
-    results_changes_table = pn.widgets.Tabulator(
-        _empty_frame(RESULTS_CHANGES_COLUMNS),
-        show_index=False,
-        disabled=True,
+    results_changes_table = make_table(
+        _empty_frame(RESULTS_CHANGES_COLUMNS), name="Results changes"
     )
     summary_pane = pn.pane.Markdown("")
 
