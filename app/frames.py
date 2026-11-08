@@ -46,13 +46,16 @@ EXPOSURES_FRAME_COLUMNS: list[str] = [
 
 
 def claims_to_frame(claims: Claims) -> pd.DataFrame:
-    """One row per claim x development month, using the raw (uncapped) history."""
+    """One row per claim x development month, using the raw input history."""
     rows: list[dict] = []
     for claim in claims:
         m = claim.claims_meta_data
-        h = claim.uncapped_claim_development_history
+        h = claim.to_dict()["claims_development_history"]
         for month, paid, incurred in zip(
-            h.development_months, h.cumulative_dev_paid, h.cumulative_dev_incurred, strict=True
+            h["development_months"],
+            h["cumulative_dev_paid"],
+            h["cumulative_dev_incurred"],
+            strict=True,
         ):
             rows.append(
                 {

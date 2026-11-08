@@ -31,8 +31,30 @@ class TestFrames(unittest.TestCase):
         for a, b in zip(self.claims, rebuilt, strict=True):
             self.assertEqual(a.claims_meta_data, b.claims_meta_data)
             self.assertEqual(
-                a.uncapped_claim_development_history, b.uncapped_claim_development_history
+                a.to_dict()["claims_development_history"],
+                b.to_dict()["claims_development_history"],
             )
+
+    def test_claims_round_trip_with_deductible(self):
+        for in_xs in (False, True):
+            with self.subTest(claim_in_xs_of_deductible=in_xs):
+                csv = (
+                    "claim_id,currency,contract_limit,contract_deductible,"
+                    "claim_in_xs_of_deductible,development_month,cumulative_paid,"
+                    "cumulative_incurred\n"
+                    f"C1,USD,1000,100,{in_xs},12,500,600\n"
+                    f"C1,USD,1000,100,{in_xs},24,700,800\n"
+                )
+                claims = parse_claims_csv(io.StringIO(csv))
+                df = claims_to_frame(claims)
+                self.assertEqual(df["cumulative_paid"].tolist(), [500.0, 700.0])
+                self.assertEqual(df["cumulative_incurred"].tolist(), [600.0, 800.0])
+                rebuilt = claims_from_frame(df)
+                self.assertEqual(claims[0].claims_meta_data, rebuilt[0].claims_meta_data)
+                self.assertEqual(
+                    claims[0].to_dict()["claims_development_history"],
+                    rebuilt[0].to_dict()["claims_development_history"],
+                )
 
     def test_exposures_round_trip_identical(self):
         rebuilt = exposures_from_frame(exposures_to_frame(self.exposures))
