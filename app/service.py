@@ -69,6 +69,13 @@ def _parse_bool(value: Any, default: bool = False) -> bool:
     return str(value).strip().lower() in ("true", "1", "yes")
 
 
+def _opt_str(value: Any) -> str | None:
+    """None/NaN/empty -> None, otherwise the value unchanged."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    return value or None
+
+
 def _parse_date(value: Any) -> date:
     if isinstance(value, date):
         return value
@@ -84,8 +91,15 @@ def parse_claims_csv(path_or_buffer) -> Claims:
             contract_limit is missing/<= 0 (ClaimsMetaData.contract_limit
             defaults to 0.0, which silently caps every ceded amount to zero).
     """
-    df = pd.read_csv(path_or_buffer)
+    return claims_from_frame(pd.read_csv(path_or_buffer))
 
+
+def claims_from_frame(df: pd.DataFrame) -> Claims:
+    """Build a Claims collection from a long-format frame (CSV shape or ``claims_to_frame``).
+
+    Raises:
+        ValueError: as ``parse_claims_csv``.
+    """
     missing = [c for c in CLAIMS_REQUIRED_COLUMNS if c not in df.columns]
     if missing:
         raise ValueError(f"claims CSV is missing required column(s): {', '.join(missing)}")
@@ -118,8 +132,8 @@ def parse_claims_csv(path_or_buffer) -> Claims:
             loss_date=_parse_date(first.get("loss_date", date(1900, 1, 1))),
             policy_inception_date=_parse_date(first.get("policy_inception_date", date(1900, 1, 1))),
             report_date=_parse_date(first.get("report_date", date(1900, 1, 1))),
-            line_of_business=first.get("line_of_business") or None,
-            status=first.get("status") or "Open",
+            line_of_business=_opt_str(first.get("line_of_business")),
+            status=_opt_str(first.get("status")) or "Open",
         )
 
         sorted_group = group.sort_values("development_month")
@@ -136,8 +150,11 @@ def parse_claims_csv(path_or_buffer) -> Claims:
 
 def parse_exposures_csv(path_or_buffer) -> Exposures:
     """Build an Exposures collection from a CSV (one row per exposure)."""
-    df = pd.read_csv(path_or_buffer)
+    return exposures_from_frame(pd.read_csv(path_or_buffer))
 
+
+def exposures_from_frame(df: pd.DataFrame) -> Exposures:
+    """Build an Exposures collection from a frame (CSV shape or ``exposures_to_frame``)."""
     missing = [c for c in EXPOSURES_REQUIRED_COLUMNS if c not in df.columns]
     if missing:
         raise ValueError(f"exposures CSV is missing required column(s): {', '.join(missing)}")
@@ -158,12 +175,12 @@ def parse_exposures_csv(path_or_buffer) -> Exposures:
             exposure_period_end=_parse_date(row["exposure_period_end"]),
             currency=str(row["currency"]),
             aggregate=_parse_bool(row.get("aggregate")),
-            line_of_business=row.get("line_of_business") or None,
-            stacking_id=row.get("stacking_id") or None,
+            line_of_business=_opt_str(row.get("line_of_business")),
+            stacking_id=_opt_str(row.get("stacking_id")),
             exposure_type=exposure_type,
-            location=row.get("location") or None,
-            peril=row.get("peril") or None,
-            occupancy=row.get("occupancy") or None,
+            location=_opt_str(row.get("location")),
+            peril=_opt_str(row.get("peril")),
+            occupancy=_opt_str(row.get("occupancy")),
         )
         values = ExposureValues(
             exposure_value=float(row["exposure_value"]),
