@@ -1,0 +1,380 @@
+"""Panel-free edit-audit core: validated cell edits that rebuild pyRE objects and log changes.
+
+The original (loaded) objects are never mutated. Each ``apply_*_edit`` works on a copy and
+returns the new data plus an ``EditRecord`` (``None`` for a no-op edit).
+"""
+
+from __future__ import annotations
+
+import copy
+import getpass
+import json
+import math
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from enum import Enum
+from typing import Any, Callable, Optional
+
+import pandas as pd
+
+from app.service import claims_from_frame, exposures_from_frame
+from pyre import Claims, Exposures
+from pyre.enums import ContractType, ExposureBasis
+from pyre.treaty import RILayer
+
+CLAIMS_EDITABLE: frozenset[str] = frozenset(
+    {
+        "cumulative_paid",
+        "cumulative_incurred",
+        "loss_date",
+        "report_date",
+        "policy_inception_date",
+        "contract_limit",
+        "contract_deductible",
+        "claim_in_xs_of_deductible",
+        "line_of_business",
+        "status",
+    }
+)
+EXPOSURES_EDITABLE: frozenset[str] = frozenset(
+    {
+        "exposure_value",
+        "attachment_point",
+        "limit",
+        "exposure_period_start",
+        "exposure_period_end",
+        "exposure_type",
+        "line_of_business",
+    }
+)
+LAYERS_EDITABLE: frozenset[str] = frozenset(RILayer.field_names()) - {"layer_id"}
+
+# Per-development-row columns; every other editable claims column is claim-level and is
+# repeated on every row of the claim (claims_from_frame reads only the first row).
+_CLAIMS_ROW_LEVEL = frozenset({"cumulative_paid", "cumulative_incurred"})
+_DATE_COLUMNS = frozenset(
+    {
+        "loss_date",
+        "report_date",
+        "policy_inception_date",
+        "exposure_period_start",
+        "exposure_period_end",
+    }
+)
+_FLOAT_COLUMNS = frozenset(
+    {
+        "cumulative_paid",
+        "cumulative_incurred",
+        "contract_limit",
+        "contract_deductible",
+        "exposure_value",
+        "attachment_point",
+        "limit",
+    }
+)
+_OPTIONAL_STR_COLUMNS = frozenset({"line_of_business", "status"})
+_LAYER_JSON_FIELDS = frozenset(
+    {
+        "subject_lines_of_business",
+        "subject_lob_exposure_amounts",
+        "inures_to_benefit_of",
+        "interlocking_classes",
+        "reinstatement_cost",
+    }
+)
+_LAYER_FLOAT_FIELDS = frozenset(
+    {
+        "occurrence_attachment",
+        "occurrence_limit",
+        "aggregate_attachment",
+        "aggregate_limit",
+        "full_subject_premium",
+        "written_line",
+        "signed_line",
+        "cession",
+    }
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _user() -> str:
+    return getpass.getuser()
+
+
+def _to_jsonable(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.name
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if isinstance(value, dict):
+        return {str(k): _to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_jsonable(v) for v in value]
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):  # numpy scalar
+        return _to_jsonable(value.item())
+    return value
+
+
+@dataclass(frozen=True)
+class EditRecord:
+    """One accepted cell edit. ``entity`` is "claims", "exposures" or "layers"."""
+
+    entity: str
+    record_key: str
+    field: str
+    old_value: Any
+    new_value: Any
+    edited_at: str
+    edited_by: str
+
+    def to_row(self) -> dict:
+        """Flat dict for persistence; old/new values are JSON text."""
+        return {
+            "entity": self.entity,
+            "record_key": self.record_key,
+            "field": self.field,
+            "old_value": json.dumps(_to_jsonable(self.old_value)),
+            "new_value": json.dumps(_to_jsonable(self.new_value)),
+            "edited_at": self.edited_at,
+            "edited_by": self.edited_by,
+        }
+
+    @classmethod
+    def from_row(cls, d: dict) -> EditRecord:
+        """Inverse of ``to_row``. Values come back JSON-decoded (dates stay ISO strings)."""
+        return cls(
+            entity=d["entity"],
+            record_key=d["record_key"],
+            field=d["field"],
+            old_value=json.loads(d["old_value"]),
+            new_value=json.loads(d["new_value"]),
+            edited_at=d["edited_at"],
+            edited_by=d["edited_by"],
+        )
+
+
+def _is_blank(value: Any) -> bool:
+    if value is None or value is pd.NaT:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    return isinstance(value, str) and value.strip() == ""
+
+
+def _coerce_date(column: str, value: Any) -> date:
+    try:
+        parsed = pd.to_datetime(value)
+        if pd.isna(parsed):
+            raise ValueError("empty date")
+        result: date = parsed.date()
+        return result
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"Invalid date for {column}: {value!r}") from exc
+
+
+def _coerce_bool(column: str, value: Any) -> bool:
+    if isinstance(value, bool) or type(value).__name__ == "bool_":
+        return bool(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("true", "1", "yes"):
+            return True
+        if s in ("false", "0", "no"):
+            return False
+    raise ValueError(f"Invalid boolean for {column}: {value!r}")
+
+
+def _coerce_enum(column: str, enum_cls: type[Enum], value: Any) -> Enum:
+    if isinstance(value, enum_cls):
+        return value
+    if isinstance(value, str) and value.strip() in enum_cls.__members__:
+        return enum_cls[value.strip()]
+    raise TypeError(
+        f"Invalid {column}: {value!r} (expected one of {', '.join(enum_cls.__members__)})"
+    )
+
+
+def _coerce_float(name: str, value: Any) -> float:
+    try:
+        return float(value)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"Invalid number for {name}: {value!r}") from exc
+
+
+def _coerce_frame_value(column: str, value: Any) -> Any:
+    """Coerce a user-supplied value to the type stored in a claims/exposures frame cell."""
+    if column in _DATE_COLUMNS:
+        return _coerce_date(column, value)
+    if column in _FLOAT_COLUMNS:
+        return _coerce_float(column, value)
+    if column == "claim_in_xs_of_deductible":
+        return _coerce_bool(column, value)
+    if column == "exposure_type":
+        return _coerce_enum(column, ExposureBasis, value).name
+    if column in _OPTIONAL_STR_COLUMNS:
+        return None if _is_blank(value) else str(value)
+    raise KeyError(column)  # pragma: no cover - guarded by the editable sets
+
+
+def _normalise_current(column: str, value: Any) -> Any:
+    """Bring the existing cell value to the representation of a coerced new value."""
+    if column in _OPTIONAL_STR_COLUMNS:
+        return None if _is_blank(value) else str(value)
+    if _is_blank(value):
+        return None
+    try:
+        return _coerce_frame_value(column, value)
+    except (ValueError, TypeError):
+        return value
+
+
+def _apply_frame_edit(
+    frame: pd.DataFrame,
+    row: int,
+    column: str,
+    new_value: Any,
+    *,
+    entity: str,
+    editable: frozenset[str],
+    key_of: Callable[[pd.DataFrame, Any], str],
+    group_column: Optional[str],
+    rebuild: Callable[[pd.DataFrame], Any],
+) -> tuple[pd.DataFrame, Any, Optional[EditRecord]]:
+    if column not in editable:
+        raise KeyError(column)
+    if not 0 <= row < len(frame):
+        raise IndexError(f"row {row} is out of range")
+
+    coerced = _coerce_frame_value(column, new_value)
+    label = frame.index[row]
+    old = _normalise_current(column, frame.at[label, column])
+    if old == coerced:
+        return frame, rebuild(frame), None
+
+    new_frame = frame.copy(deep=True)
+    if group_column is not None and column not in _CLAIMS_ROW_LEVEL:
+        same_claim = new_frame[group_column] == new_frame.at[label, group_column]
+        targets = list(new_frame.index[same_claim])
+    else:
+        targets = [label]
+    if new_frame[column].dtype != object and not isinstance(coerced, (float, bool)):
+        new_frame[column] = new_frame[column].astype(object)
+    for t in targets:
+        new_frame.at[t, column] = coerced
+
+    rebuilt = rebuild(new_frame)  # raises on an invalid value; the input frame is untouched
+    record = EditRecord(
+        entity=entity,
+        record_key=key_of(frame, label),
+        field=column,
+        old_value=old,
+        new_value=coerced,
+        edited_at=_now(),
+        edited_by=_user(),
+    )
+    return new_frame, rebuilt, record
+
+
+def apply_claims_edit(
+    frame: pd.DataFrame, row: int, column: str, new_value: Any
+) -> tuple[pd.DataFrame, Claims, Optional[EditRecord]]:
+    """Edit one cell of the claims frame (positional ``row``).
+
+    Claim-level columns are written to every row of that claim; ``cumulative_*`` only to the
+    edited development row. Returns ``(new_frame, rebuilt_claims, record)``; ``record`` is
+    ``None`` for a no-op. Raises ``KeyError`` for non-editable columns and ``ValueError`` /
+    ``TypeError`` for invalid values (the input frame is never modified).
+    """
+    return _apply_frame_edit(
+        frame,
+        row,
+        column,
+        new_value,
+        entity="claims",
+        editable=CLAIMS_EDITABLE,
+        key_of=lambda f, i: f"{f.at[i, 'claim_id']}|{int(f.at[i, 'development_month'])}",
+        group_column="claim_id",
+        rebuild=claims_from_frame,
+    )
+
+
+def apply_exposures_edit(
+    frame: pd.DataFrame, row: int, column: str, new_value: Any
+) -> tuple[pd.DataFrame, Exposures, Optional[EditRecord]]:
+    """Edit one cell of the exposures frame; same contract as ``apply_claims_edit``."""
+    return _apply_frame_edit(
+        frame,
+        row,
+        column,
+        new_value,
+        entity="exposures",
+        editable=EXPOSURES_EDITABLE,
+        key_of=lambda f, i: str(f.at[i, "exposure_id"]),
+        group_column=None,
+        rebuild=exposures_from_frame,
+    )
+
+
+def _coerce_layer_value(field: str, value: Any) -> Any:
+    if field == "layer_type":
+        return _coerce_enum(field, ContractType, value)
+    if field in _LAYER_JSON_FIELDS:
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON for {field}: {value!r} ({exc.msg})") from exc
+        return value
+    if field in _LAYER_FLOAT_FIELDS:
+        return _coerce_float(field, value)
+    if field == "number_of_reinstatements":
+        as_float = _coerce_float(field, value)
+        if as_float != int(as_float):
+            raise ValueError(f"Invalid integer for {field}: {value!r}")
+        return int(as_float)
+    if field == "sum_insured":
+        return None if _is_blank(value) else _coerce_float(field, value)
+    return value
+
+
+def apply_layer_edit(
+    layers: list[RILayer], layer_id: int, field: str, new_value: Any
+) -> tuple[list[RILayer], Optional[EditRecord]]:
+    """Edit one field of the layer with ``layer_id``; returns a new list and the record.
+
+    The target layer is deep-copied and the copy's (validating) setter is used, so the input
+    layers are never mutated. List/dict fields also accept JSON text. ``layer_type`` accepts a
+    member name. ``KeyError`` for non-editable fields, ``ValueError``/``TypeError`` for invalid
+    values; the record is ``None`` for a no-op.
+    """
+    if field not in LAYERS_EDITABLE:
+        raise KeyError(field)
+    idx = next((i for i, lyr in enumerate(layers) if lyr.layer_id == layer_id), None)
+    if idx is None:
+        raise KeyError(f"layer_id {layer_id}")
+
+    coerced = _coerce_layer_value(field, new_value)
+    target = copy.deepcopy(layers[idx])
+    old = getattr(target, field)
+    setattr(target, field, coerced)  # validates
+    new = getattr(target, field)
+    if new == old:
+        return list(layers), None
+
+    new_layers = list(layers)
+    new_layers[idx] = target
+    record = EditRecord(
+        entity="layers",
+        record_key=str(layer_id),
+        field=field,
+        old_value=old,
+        new_value=new,
+        edited_at=_now(),
+        edited_by=_user(),
+    )
+    return new_layers, record

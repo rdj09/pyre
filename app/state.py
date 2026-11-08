@@ -6,9 +6,14 @@ WorkbenchState and call its methods; only app.py/pages/*.py talk to panel.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Optional
 
+import pandas as pd
+
+from app.audit import EditRecord
+from app.frames import claims_to_frame, exposures_to_frame
 from app.service import PricingResults
 from pyre import Claims, Exposures, RIContract, RIContractMetadata, RILayer
 
@@ -21,6 +26,47 @@ class WorkbenchState:
     exposures: Optional[Exposures] = None
     results: Optional[PricingResults] = None
     loaded_version_id: Optional[int] = None
+    original_claims: Optional[Claims] = None
+    original_exposures: Optional[Exposures] = None
+    original_layers: Optional[list[RILayer]] = None
+    claims_frame: Optional[pd.DataFrame] = None
+    exposures_frame: Optional[pd.DataFrame] = None
+    edit_log: list[EditRecord] = field(default_factory=list)
+    results_stale: bool = False
+
+    def set_loaded_data(
+        self, claims: Optional[Claims] = None, exposures: Optional[Exposures] = None
+    ) -> None:
+        """Set working copy, original and frame for the entities passed; clear their log.
+
+        The original is the same loaded object: edits rebuild new objects, never mutate it.
+        """
+        if claims is not None:
+            self.claims = claims
+            self.original_claims = claims
+            self.claims_frame = claims_to_frame(claims)
+            self.edit_log = [r for r in self.edit_log if r.entity != "claims"]
+        if exposures is not None:
+            self.exposures = exposures
+            self.original_exposures = exposures
+            self.exposures_frame = exposures_to_frame(exposures)
+            self.edit_log = [r for r in self.edit_log if r.entity != "exposures"]
+
+    def revert_all_edits(self) -> None:
+        """Restore the working copies from the originals and clear the edit log."""
+        if self.original_claims is not None:
+            self.claims = self.original_claims
+            self.claims_frame = claims_to_frame(self.original_claims)
+        if self.original_exposures is not None:
+            self.exposures = self.original_exposures
+            self.exposures_frame = exposures_to_frame(self.original_exposures)
+        if self.original_layers is not None:
+            self.layers = [copy.deepcopy(layer) for layer in self.original_layers]
+        self.edit_log = []
+        self.results_stale = True
+
+    def has_edits(self) -> bool:
+        return bool(self.edit_log)
 
     def build_contract(self) -> RIContract:
         if self.contract_metadata is None:
