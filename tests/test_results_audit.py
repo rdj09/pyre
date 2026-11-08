@@ -8,7 +8,8 @@ from unittest import mock
 import openpyxl
 
 from app.audit import apply_claims_edit
-from app.db import edit_log_for, init_db, load_original
+from app.db import edit_log_for, init_db, load_original, load_version
+from app.pages import model_library
 from app.pages import results as results_page
 from app.service import parse_claims_csv, parse_exposures_csv
 from app.state import STALE_TEXT, WorkbenchState
@@ -111,6 +112,40 @@ class TestResultsAudit(unittest.TestCase):
         data = export.callback()
         wb = openpyxl.load_workbook(io.BytesIO(data.getvalue()))
         self.assertIn("EditLog", wb.sheetnames)
+
+    def test_loading_cached_version_drops_stale_session_run(self):
+        self._run()
+        b_id = results_page._save_current(self.state, "B")
+        _snap_b, rows_b, _ = load_version(self.db, b_id)
+        self._edit_and_run()
+        self._run()  # live run "A" now differs from saved B
+        with mock.patch("app.pages.model_library.DB_PATH", self.db):
+            lib = model_library.build_model_library_page(self.state, on_load=lambda: None)
+            _find(lib, "Select").value = b_id
+            _find(lib, "Button", "Load").clicks += 1
+        self.assertIsNone(self.state.last_run_model_data)
+        page = results_page.build_results_page(self.state)
+        wb = openpyxl.load_workbook(io.BytesIO(_find(page, "FileDownload").callback().getvalue()))
+        sheet = wb["ByLayerYear"]
+        header = [c.value for c in sheet[1]]
+        got = [dict(zip(header, [c.value for c in r], strict=True)) for r in sheet.iter_rows(min_row=2)]
+        self.assertEqual(len(got), len(rows_b))
+        for g, r in zip(got, rows_b, strict=True):
+            for k in ("layer_id", "modelling_year", "ceded_incurred"):
+                self.assertEqual(g[k], r[k])
+        new_id = results_page._save_current(self.state, "child")
+        snap_new, rows_new, _ = load_version(self.db, new_id)
+        self.assertEqual(rows_new, [])  # draft save: no results paired
+        self.assertIsNot(snap_new.claims, None)
+
+    def test_export_blocked_while_stale(self):
+        self._run()
+        self._edit_and_run()
+        page = results_page.build_results_page(self.state)
+        export = _find(page, "FileDownload")
+        self.assertFalse(export.visible)
+        self.assertEqual(export.callback().getvalue(), b"")
+        self.assertEqual(_find(page, "Alert").object, STALE_TEXT)
 
 
 if __name__ == "__main__":

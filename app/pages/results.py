@@ -170,6 +170,11 @@ def build_results_page(
 
     def _export_results() -> io.BytesIO:
         buffer = io.BytesIO()
+        if state.results_stale:
+            status.object = STALE_TEXT
+            status.alert_type = "warning"
+            export_button.visible = False
+            return buffer
         # A loaded cached version with no live run this session exports
         # straight from its saved rows; a live run this session (whether or
         # not a version is also loaded) always reflects what's on screen.
@@ -197,8 +202,11 @@ def build_results_page(
                 path=buffer,
                 sheet_name="ExposuresByYear",
             )
+        elif state.last_run_model_data is None:
+            status.object = "Nothing to export -- run pricing first."
+            status.alert_type = "warning"
+            return io.BytesIO()
         else:
-            assert state.last_run_model_data is not None
             write_experience_rating_results(state.last_run_model_data, buffer)
         if state.edit_log:
             write_table(
@@ -220,7 +228,11 @@ def build_results_page(
         # elsewhere) -- a loaded *draft* (no results) has nothing to export.
         # A run/recalculate/save re-asserts this on success and clears it up
         # front on failure, same as before.
-        visible=state.loaded_version_id is not None and state.results is not None,
+        visible=(
+            state.loaded_version_id is not None
+            and state.results is not None
+            and not state.results_stale
+        ),
     )
 
     def _run_pricing_and_refresh(
@@ -283,6 +295,8 @@ def build_results_page(
         if isinstance(result, str):
             status.object = result
             status.alert_type = "warning"
+            if state.results_stale:
+                export_button.visible = False
             return
         state.loaded_version_id = result
         recalculate_button.visible = True

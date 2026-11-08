@@ -117,6 +117,7 @@ def build_model_library_page(
         state.contract_metadata = snapshot.contract_metadata
         state.layers = snapshot.layers
         state.loaded_version_id = version_id
+        state.clear_last_run()
         if by_layer_year or exposures_by_year:
             state.results = PricingResults(
                 by_layer_year=pd.DataFrame(by_layer_year),
@@ -158,6 +159,7 @@ def build_model_library_page(
             # the same mechanism Load uses, not just this tab's own catalog.
             state.loaded_version_id = None
             state.results = None
+            state.clear_last_run()
         _refresh_catalog()
         status.object = f"Deleted version #{version_id}."
         status.alert_type = "success"

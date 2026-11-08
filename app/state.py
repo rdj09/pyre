@@ -75,6 +75,10 @@ class WorkbenchState:
         self.edit_log = []
         self.results_stale = True
 
+    def clear_last_run(self) -> None:
+        """Forget the live run so a newly loaded/deleted version is never mixed with it."""
+        self.last_run_model_data = None
+
     def has_edits(self) -> bool:
         return bool(self.edit_log)
 
