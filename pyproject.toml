@@ -27,6 +27,7 @@ dependencies = []
 panel = [
   "panel>=1.9",
   "pandas>=2.0",
+  "hvplot>=0.10",
 ]
 excel = [
   "openpyxl>=3.1",
@@ -112,6 +113,7 @@ pythonpath = ["src", "."]
 extra-dependencies = [
   "panel>=1.9",
   "pandas>=2.0",
+  "hvplot>=0.10",
 ]
 [tool.hatch.envs.panel.env-vars]
 PYTHONPATH = "."

@@ -66,9 +66,14 @@ Commands above). Layout:
 | Path | Purpose |
 |------|---------|
 | `app/service.py` | Pure-Python core (no `import panel`) — CSV parsing into `Claims`/`Exposures`, form-dict → `RIContractMetadata`/`RILayer`, `run_pricing()` → `PricingResults` (pandas DataFrames). Unit-tested in `tests/test_app_service.py` without a running server. |
-| `app/state.py` | Panel-free shared state (`WorkbenchState`) holding the current contract/layers/claims/exposures/results, plus `loaded_version_id` (the saved version currently loaded, if any). |
-| `app/db.py` | SQLite model-versioning repository (stdlib `sqlite3` + `json`, no new deps) — `save_version`/`load_version`/`list_versions`/`copy_version`/`delete_version`/`set_final`/`diff_versions`. Relational tables for version/lineage metadata and cached per-layer-year/exposure results; full input object graph (claims/exposures/contract+layers) serialised as JSON (`schema` 1) into `inputs_blob`. `IncompatibleSnapshotError` on an unsupported schema. DB file: `data/workbench.db` (gitignored, created on first run via `init_db`). Unit-tested in `tests/test_db.py`. |
+| `app/state.py` | Panel-free shared state (`WorkbenchState`) holding the working claims/exposures/layers plus untouched `original_*` copies, `edit_log`, `results_stale`, results, and `loaded_version_id` (the saved version currently loaded, if any). |
+| `app/frames.py` | Panel-free claims/exposures <-> DataFrame conversion and `apply_*_edit` (validated, key columns immutable) behind the editable tables. |
+| `app/audit.py` | Panel-free `EditRecord` (entity/record_key/field/old/new/edited_at/edited_by), JSON value encoding, and original-vs-current comparison rows. |
+| `app/diagnostics.py` | Panel-free DataFrames for the Diagnostics tab and Results summary strip (`triangle_frames`, `curve_fit_frame`, `ibner_frame`, `claims_summary`, `results_summary`) plus the Freyja chart `PALETTE`; thin data yields notes, never exceptions. |
+| `app/tables.py` | `make_table` — shared Tabulator factory (editable columns, edit highlight). Imports `panel`. |
+| `app/db.py` | SQLite model-versioning repository (stdlib `sqlite3` + `json`, no new deps) — `save_version`/`load_version`/`list_versions`/`copy_version`/`delete_version`/`set_final`/`diff_versions`. Relational tables for version/lineage metadata and cached per-layer-year/exposure results; full input object graph (claims/exposures/contract+layers) serialised as JSON (`schema` 1) into `inputs_blob`; the untouched originals go in `original_inputs_blob` and the edit audit trail in insert-only `pricing_edit_log` (cascade-deleted with the version) — `load_original`/`edit_log_for`/`edit_counts`. `IncompatibleSnapshotError` on an unsupported schema. DB file: `data/workbench.db` (gitignored, created on first run via `init_db`). Unit-tested in `tests/test_db.py`. |
 | `app/pages/` | Panel UI pages: `contract_config.py`, `data_loading.py` (both seed their widgets from `WorkbenchState` if already populated, e.g. after loading a saved version), `results.py` (Run/Save Version/Recalculate + "Export to Excel" via `pyre.io_excel.write_experience_rating_results` into an in-memory buffer — needs the `excel` extra), `model_library.py` ("Saved Models" tab — catalog/Load/Copy/Delete/Mark Final), `compare.py` ("Compare" tab — pick two saved versions, view `diff_versions`). Only these and `app/main.py` import `panel`. |
+| `app/pages/diagnostics.py` | `build_diagnostics_page(state)` — "6. Diagnostics" tab of hvPlot charts (triangle heatmap, age-to-age + fitted curves, IBNER, claims by year, exposures, ceded, loss ratio); needs `hvplot` (in the `panel` extra). Rebuilt on every edit, run and version load. |
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). **Not** `app.py` — Bokeh's script loader would register it as module `app`, shadowing the `app` package. |
 | `app/theme.py` | Freyja branding (Panel-only — design, header/footer, favicon, dark-mode toggle). Colours/type only from `app/assets/freyja.css`. |
 | `app/assets/` | Brand SVGs/woff2, `freyja.css` (light + dark palette via `:host-context(.freyja-dark)`), `freyja-page.css` (document-level CSS), `theme-init.js` (dark-mode toggle — loaded via `pn.config.js_files`, **not** inlined in an HTML pane: Panel renders panes via `innerHTML`, which never executes `<script>` tags). Regenerate via `hatch run brand:build`; only the SVGs are diffed (woff2 subsetting order isn't deterministic). |
@@ -118,7 +123,7 @@ pyre/
 │   ├── io_excel/               # optional, requires pip install -e ".[excel]"
 │   ├── rate_monitoring/
 │   └── exceptions/
-├── tests/                     # unittest.TestCase style; 342 passed, 2 skipped (curve-fitting extra installed)
+├── tests/                     # unittest.TestCase style; 431 passed, 2 skipped (curve-fitting extra installed)
 ├── docs/                      # MkDocs source
 ├── pyproject.toml             # Hatch, ruff, mypy, pytest, coverage config
 ├── rust/                      # Cargo workspace: pyre-core (pure Rust), pyre-py (PyO3 -> pyre._core)
@@ -128,7 +133,7 @@ pyre/
 
 ## Known Test State
 
-`main`/`develop`: `pytest` → **342 passed, 2 skipped** (`.venv-dev`, with
+`main`/`develop`: `pytest` → **431 passed, 2 skipped** (`.venv-dev`, with
 `excel`, `panel` and `curve-fitting` extras; needs a fresh `maturin develop
 --release`). `test_exposure_curve_fitting.py` self-skips without the
 `curve-fitting` extra — install
