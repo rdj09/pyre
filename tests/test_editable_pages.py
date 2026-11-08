@@ -187,6 +187,30 @@ class TestLayers(unittest.TestCase):
         self.assertEqual(table.value.at[0, "layer_name"], "Renamed")
         self.assertEqual(calls, [1])
 
+    def test_revert_restores_layer_values_and_keeps_added_layer(self):
+        state = WorkbenchState(layers=[_layer()])
+        page = build_contract_config_page(state)
+        table = _find(page, "name", "Layers")
+        _fire(table, 0, "occurrence_limit", 300_000.0)
+        _find(page, "name", "Add layer").clicks += 1
+        self.assertEqual(len(state.layers), 2)
+        added_name = state.layers[1].layer_name
+        state.revert_all_edits()
+        self.assertEqual(len(state.layers), 2)
+        self.assertEqual(state.layers[0].occurrence_limit, 200_000.0)
+        self.assertEqual(state.layers[1].layer_name, added_name)
+        self.assertEqual(state.edit_log, [])
+
+    def test_successful_edit_resets_danger_alert(self):
+        state = WorkbenchState(layers=[_layer()])
+        page = build_contract_config_page(state)
+        table = _find(page, "name", "Layers")
+        alert = next(o for o in page if hasattr(o, "alert_type"))
+        _fire(table, 0, "layer_id", 9)
+        self.assertEqual(alert.alert_type, "danger")
+        _fire(table, 0, "occurrence_limit", 250_000.0)
+        self.assertEqual(alert.alert_type, "success")
+
     def test_add_layer_not_logged_and_table_refreshes(self):
         state = WorkbenchState(layers=[_layer()])
         page = build_contract_config_page(state)

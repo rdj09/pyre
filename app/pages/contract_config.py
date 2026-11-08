@@ -127,8 +127,11 @@ def build_contract_config_page(
         if error:
             status.object = error
             status.alert_type = "danger"
-        elif on_edit is not None:
-            on_edit()
+        else:
+            status.object = "Layer edit applied. Re-run pricing to refresh results."
+            status.alert_type = "success"
+            if on_edit is not None:
+                on_edit()
         layer_table.value = layers_to_frame(state.layers)
 
     layer_table.on_edit(_on_layer_edit)
@@ -164,6 +167,9 @@ def build_contract_config_page(
             "sum_insured": sum_insured.value or None,
         }
         state.layers.append(build_layer(form))
+        if state.original_layers is not None:
+            # An added layer is not an edit: keep it through "Revert all edits".
+            state.original_layers.append(copy.deepcopy(state.layers[-1]))
         layer_table.value = layers_to_frame(state.layers)
         layer_id.value = layer_id.value + 1
         layer_name.value = f"Layer {layer_id.value}"
