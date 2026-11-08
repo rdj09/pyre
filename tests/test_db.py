@@ -23,7 +23,12 @@ class TestInitDb(unittest.TestCase):
 
         self.assertEqual(
             names,
-            {"pricing_versions", "pricing_results_by_layer_year", "pricing_results_exposures_by_year"},
+            {
+                "pricing_versions",
+                "pricing_results_by_layer_year",
+                "pricing_results_exposures_by_year",
+                "pricing_edit_log",
+            },
         )
 
     def test_foreign_keys_enabled_on_connection(self):
@@ -505,3 +510,136 @@ class TestJsonSnapshots(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _audit_snapshot(incurred: float = 2000.0):
+    from datetime import date
+
+    from app.db import ModelSnapshot
+    from pyre import Claim, ClaimDevelopmentHistory, Claims, ClaimsMetaData
+
+    claims = Claims([Claim(
+        ClaimsMetaData(claim_id="C1", currency="USD", contract_limit=1_000_000.0, loss_date=date(2022, 1, 1)),
+        ClaimDevelopmentHistory(development_months=[12], cumulative_dev_paid=[1000.0], cumulative_dev_incurred=[incurred]),
+    )])
+    return ModelSnapshot(claims=claims, exposures=None, contract_metadata=None, layers=[])
+
+
+def _records():
+    from app.audit import EditRecord
+
+    return [
+        EditRecord("claims", "C1|12", "cumulative_incurred", 2000.0, 2500.0, "2026-11-07T10:00:00+00:00", "alice"),
+        EditRecord("claims", "C1|12", "loss_date", "2022-01-01", "2022-01-05", "2026-11-07T10:01:00+00:00", "alice"),
+        EditRecord("layers", "1", "occurrence_limit", 200000.0, None, "2026-11-07T10:02:00+00:00", "bob"),
+    ]
+
+
+class TestEditAudit(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmpdir.name) / "test.db"
+        init_db(self.path)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _incurred(self, snapshot):
+        return snapshot.claims.claims[0].uncapped_claim_development_history.cumulative_dev_incurred
+
+    def test_save_load_original_and_log(self):
+        from app.db import edit_log_for, load_original, load_version, save_version
+
+        recs = _records()
+        vid = save_version(
+            self.path, _audit_snapshot(2500.0), "v1",
+            original=_audit_snapshot(2000.0), edit_log=recs,
+        )
+        original = load_original(self.path, vid)
+        working, _, _ = load_version(self.path, vid)
+        self.assertNotEqual(self._incurred(original), self._incurred(working))
+        self.assertEqual(self._incurred(original), [2000.0])
+        self.assertEqual(self._incurred(working), [2500.0])
+        self.assertEqual(edit_log_for(self.path, vid), recs)
+
+    def test_no_original_means_original_equals_inputs(self):
+        from app.db import _connect, load_original, save_version
+
+        vid = save_version(self.path, _audit_snapshot(), "v1")
+        with _connect(self.path) as conn:
+            orig_blob, inputs_blob = conn.execute(
+                "SELECT original_inputs_blob, inputs_blob FROM pricing_versions WHERE id = ?", (vid,)
+            ).fetchone()
+        self.assertEqual(orig_blob, inputs_blob)
+        self.assertEqual(self._incurred(load_original(self.path, vid)), [2000.0])
+
+    def test_copy_version_copies_original_and_log(self):
+        from app.db import _connect, copy_version, edit_log_for, save_version
+
+        recs = _records()
+        vid = save_version(
+            self.path, _audit_snapshot(2500.0), "v1",
+            original=_audit_snapshot(2000.0), edit_log=recs,
+        )
+        new_id = copy_version(self.path, vid, "copy")
+        self.assertEqual(edit_log_for(self.path, new_id), recs)
+        with _connect(self.path) as conn:
+            a = conn.execute("SELECT original_inputs_blob FROM pricing_versions WHERE id = ?", (vid,)).fetchone()[0]
+            b = conn.execute("SELECT original_inputs_blob FROM pricing_versions WHERE id = ?", (new_id,)).fetchone()[0]
+        self.assertEqual(a, b)
+
+    def test_delete_cascades_only_own_log(self):
+        from app.db import delete_version, edit_log_for, save_version
+
+        recs = _records()
+        v1 = save_version(self.path, _audit_snapshot(), "v1", edit_log=recs)
+        v2 = save_version(self.path, _audit_snapshot(), "v2", edit_log=recs[:1])
+        delete_version(self.path, v1)
+        self.assertEqual(edit_log_for(self.path, v1), [])
+        self.assertEqual(edit_log_for(self.path, v2), recs[:1])
+
+    def test_init_db_upgrades_old_schema(self):
+        from app.db import _SCHEMA, _connect, _snapshot_to_json, load_original
+
+        old_path = Path(self._tmpdir.name) / "old.db"
+        old_schema = _SCHEMA.replace(",\n    original_inputs_blob BLOB", "")
+        old_schema = old_schema[: old_schema.index("CREATE TABLE IF NOT EXISTS pricing_edit_log")]
+        self.assertNotIn("original_inputs_blob", old_schema)
+        conn = sqlite3.connect(old_path)
+        conn.executescript(old_schema)
+        conn.execute(
+            "INSERT INTO pricing_versions (id, label, is_final, created_at, updated_at, pyre_version, inputs_blob) "
+            "VALUES (1, 'old', 0, '2026-01-01', '2026-01-01', '0.0.1', ?)",
+            (_snapshot_to_json(_audit_snapshot()),),
+        )
+        conn.commit()
+        conn.close()
+
+        init_db(old_path)
+        init_db(old_path)  # idempotent
+        with _connect(old_path) as c:
+            cols = [r[1] for r in c.execute("PRAGMA table_info(pricing_versions)")]
+            self.assertEqual(cols.count("original_inputs_blob"), 1)
+        self.assertEqual(self._incurred(load_original(old_path, 1)), [2000.0])
+
+    def test_init_db_idempotent_on_new_db(self):
+        init_db(self.path)
+        init_db(self.path)
+
+    def test_edit_counts(self):
+        from app.db import edit_counts, save_version
+
+        v1 = save_version(self.path, _audit_snapshot(), "v1", edit_log=_records())
+        v2 = save_version(self.path, _audit_snapshot(), "v2")
+        self.assertEqual(edit_counts(self.path), {v1: 3, v2: 0})
+
+    def test_failed_log_insert_persists_nothing(self):
+        from app.audit import EditRecord
+        from app.db import _connect, save_version
+
+        bad = EditRecord("claims", "C1|12", "status", object(), 1, "2026-11-07T10:00:00+00:00", "alice")
+        with self.assertRaises((TypeError, ValueError)):
+            save_version(self.path, _audit_snapshot(), "v1", edit_log=[bad])
+        with _connect(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pricing_versions").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM pricing_edit_log").fetchone()[0], 0)

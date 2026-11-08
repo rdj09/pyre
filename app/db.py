@@ -4,8 +4,9 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Sequence
 
+from app.audit import EditRecord
 from pyre import Claims, Exposures, RIContractMetadata, RILayer, __about__
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "workbench.db"
@@ -24,7 +25,8 @@ CREATE TABLE IF NOT EXISTS pricing_versions (
     contract_description TEXT,
     inception_date TEXT,
     expiration_date TEXT,
-    inputs_blob BLOB NOT NULL
+    inputs_blob BLOB NOT NULL,
+    original_inputs_blob BLOB
 );
 
 CREATE TABLE IF NOT EXISTS pricing_results_by_layer_year (
@@ -47,6 +49,19 @@ CREATE TABLE IF NOT EXISTS pricing_results_exposures_by_year (
     written REAL NOT NULL,
     earned REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pricing_edit_log (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES pricing_versions(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    entity TEXT NOT NULL,
+    record_key TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    edited_at TEXT NOT NULL,
+    edited_by TEXT NOT NULL
+);
 """
 
 
@@ -54,6 +69,10 @@ def init_db(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with _connect(path) as conn:
         conn.executescript(_SCHEMA)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(pricing_versions)")}
+        if "original_inputs_blob" not in columns:
+            conn.execute("ALTER TABLE pricing_versions ADD COLUMN original_inputs_blob BLOB")
+            conn.commit()
 
 
 @contextlib.contextmanager
@@ -160,8 +179,12 @@ def save_version(
     label: str,
     parent_id: Optional[int] = None,
     is_final: bool = False,
+    *,
+    original: Optional[ModelSnapshot] = None,
+    edit_log: Sequence[EditRecord] = (),
 ) -> int:
     blob = _snapshot_to_json(snapshot)
+    original_blob = _snapshot_to_json(original) if original is not None else blob
     now = datetime.now(timezone.utc).isoformat()
     metadata = snapshot.contract_metadata
 
@@ -176,8 +199,8 @@ def save_version(
             "INSERT INTO pricing_versions ("
             "label, parent_id, is_final, created_at, updated_at, pyre_version, "
             "contract_id, cedent_name, contract_description, inception_date, expiration_date, "
-            "inputs_blob"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "inputs_blob, original_inputs_blob"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 label,
                 parent_id,
@@ -191,11 +214,32 @@ def save_version(
                 inception_date,
                 expiration_date,
                 blob,
+                original_blob,
             ),
         )
-        conn.commit()
         assert cursor.lastrowid is not None
-        return cursor.lastrowid
+        version_id = cursor.lastrowid
+        for seq, record in enumerate(edit_log):
+            row = record.to_row()
+            conn.execute(
+                "INSERT INTO pricing_edit_log ("
+                "version_id, seq, entity, record_key, field, old_value, new_value, "
+                "edited_at, edited_by"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    version_id,
+                    seq,
+                    row["entity"],
+                    row["record_key"],
+                    row["field"],
+                    row["old_value"],
+                    row["new_value"],
+                    row["edited_at"],
+                    row["edited_by"],
+                ),
+            )
+        conn.commit()  # single commit: version row and log rows persist together or not at all
+        return version_id
 
 
 def save_results(
@@ -285,6 +329,46 @@ def load_version(path: Path, version_id: int) -> tuple[ModelSnapshot, list[dict]
     return snapshot, by_layer_year, exposures_by_year
 
 
+def load_original(path: Path, version_id: int) -> ModelSnapshot:
+    """The unedited input snapshot for a version (falls back to ``inputs_blob`` for old rows)."""
+    with _connect(path) as conn:
+        row = conn.execute(
+            "SELECT original_inputs_blob, inputs_blob, pyre_version "
+            "FROM pricing_versions WHERE id = ?",
+            (version_id,),
+        ).fetchone()
+    original_blob, inputs_blob, stored_pyre_version = row
+    blob = original_blob if original_blob is not None else inputs_blob
+    try:
+        return _snapshot_from_json(blob)
+    except ValueError:
+        raise IncompatibleSnapshotError(
+            stored_pyre_version=stored_pyre_version,
+            current_pyre_version=__about__.__version__,
+        ) from None
+
+
+def edit_log_for(path: Path, version_id: int) -> list[EditRecord]:
+    with _connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT entity, record_key, field, old_value, new_value, edited_at, edited_by "
+            "FROM pricing_edit_log WHERE version_id = ? ORDER BY seq",
+            (version_id,),
+        ).fetchall()
+    return [EditRecord.from_row(dict(r)) for r in rows]
+
+
+def edit_counts(path: Path) -> dict[int, int]:
+    """Number of logged edits per version id (versions with no edits map to 0)."""
+    with _connect(path) as conn:
+        rows = conn.execute(
+            "SELECT v.id, COUNT(l.id) FROM pricing_versions v "
+            "LEFT JOIN pricing_edit_log l ON l.version_id = v.id GROUP BY v.id"
+        ).fetchall()
+    return {version_id: count for version_id, count in rows}
+
+
 def list_versions(path: Path, *, final_only: bool = False) -> list[VersionSummary]:
     with _connect(path) as conn:
         query = (
@@ -341,6 +425,23 @@ def copy_version(path: Path, version_id: int, new_label: str) -> int:
     # If the original has results, copy them to the new version
     if by_layer_year or exposures_by_year:
         save_results(path, new_version_id, by_layer_year, exposures_by_year)
+
+    # Carry the audit trail: original blob byte-for-byte, log rows in seq order.
+    with _connect(path) as conn:
+        conn.execute(
+            "UPDATE pricing_versions SET original_inputs_blob = "
+            "(SELECT original_inputs_blob FROM pricing_versions WHERE id = ?) WHERE id = ?",
+            (version_id, new_version_id),
+        )
+        conn.execute(
+            "INSERT INTO pricing_edit_log ("
+            "version_id, seq, entity, record_key, field, old_value, new_value, "
+            "edited_at, edited_by"
+            ") SELECT ?, seq, entity, record_key, field, old_value, new_value, "
+            "edited_at, edited_by FROM pricing_edit_log WHERE version_id = ? ORDER BY seq",
+            (new_version_id, version_id),
+        )
+        conn.commit()
 
     return new_version_id
 
