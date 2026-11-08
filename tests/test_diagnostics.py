@@ -101,6 +101,27 @@ class TestDiagnostics(unittest.TestCase):
         ip = df[df["curve"] == "INVERSE_POWER"].set_index("dev_period")
         self.assertAlmostEqual(ip.loc[3, "fitted"], 1 + 0.5 * (3 + 1.0) ** 0.8)
 
+    def test_curve_fit_frame_real_triangle(self):
+        from tests.golden.cases import _synthetic_triangle
+
+        tri = _synthetic_triangle()
+        df, notes = curve_fit_frame(tri)
+        self.assertEqual(notes, [])
+        self.assertEqual(
+            set(df["curve"]), {"EXPONENTIAL", "POWER", "WEIBULL", "INVERSE_POWER"}
+        )
+        self.assertEqual(len(df), 16)  # 4 curves x 4 development periods
+        simple = tri.get_average_age_to_age_factors(method="simple")
+        for curve, block in df.groupby("curve"):
+            with self.subTest(curve=curve):
+                block = block.set_index("dev_period")
+                self.assertEqual(sorted(block.index), sorted(simple))
+                for dp, factor in simple.items():
+                    self.assertEqual(block.loc[dp, "observed"], factor)
+        r2 = df.loc[df["curve"] == "EXPONENTIAL", "r_squared"].unique()
+        self.assertEqual(len(r2), 1)
+        self.assertAlmostEqual(r2[0], 0.996, places=3)
+
     def test_ibner_frame(self):
         tri = Triangle.from_claims(self.claims, value_type="incurred")
         df, notes = ibner_frame(tri)
