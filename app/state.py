@@ -13,7 +13,10 @@ from typing import Optional
 import pandas as pd
 
 from app.audit import EditRecord
+from app.chart_cache import ChartBundle, build_bundle
 from app.frames import claims_to_frame, exposures_to_frame
+from app.models_service import DEFAULT_SETTINGS, ModelOutput
+from app.notes import NoteRecord
 from app.service import PricingResults
 from pyre import (
     Claims,
@@ -43,6 +46,19 @@ class WorkbenchState:
     edit_log: list[EditRecord] = field(default_factory=list)
     results_stale: bool = False
     last_run_model_data: Optional[ExperienceModelData] = None
+    # Rating models: JSON-able settings per model, the outputs of the last run of each,
+    # and which outputs predate the latest input change.
+    model_settings: dict[str, dict] = field(default_factory=dict)
+    model_outputs: dict[str, ModelOutput] = field(default_factory=dict)
+    stale_models: set[str] = field(default_factory=set)
+    # Charts: a bundle loaded from a saved version (None = draw live from state), plus
+    # render-time widget choices ({view_key: {widget: value}}) saved alongside it.
+    frozen_bundle: Optional[ChartBundle] = None
+    view_state: dict[str, dict] = field(default_factory=dict)
+    # Commentary: working notes per section and what is stored in the DB for the
+    # loaded version (the baseline unsaved edits are measured against).
+    notes: dict[str, str] = field(default_factory=dict)
+    notes_baseline: dict[str, NoteRecord] = field(default_factory=dict)
 
     def set_loaded_data(
         self, claims: Optional[Claims] = None, exposures: Optional[Exposures] = None
@@ -91,6 +107,10 @@ class WorkbenchState:
         self.clear_last_run()
         if had_run:
             self.results_stale = True
+        # Model outputs stay visible but are marked stale; frozen charts give way to live
+        # ones. Notes and view settings are commentary/presentation and are kept.
+        self.stale_models |= set(self.model_outputs)
+        self.frozen_bundle = None
 
     def has_layer_baseline(self) -> bool:
         """True once layer changes are audited (a layer was edited, or a version loaded)."""
@@ -117,3 +137,51 @@ class WorkbenchState:
             and self.claims is not None
             and self.exposures is not None
         )
+
+    def settings_for(self, model_key: str) -> dict:
+        """The model's working settings (defaults on first use); mutate in place to change."""
+        return self.model_settings.setdefault(model_key, DEFAULT_SETTINGS[model_key]())
+
+    def record_model_run(self, model_key: str, output: ModelOutput) -> None:
+        """Store a fresh run of one model; live charts now reflect it."""
+        self.model_outputs[model_key] = output
+        self.stale_models.discard(model_key)
+        self.frozen_bundle = None
+
+    def model_runs_payload(self) -> dict[str, dict]:
+        """``{model_key: {"settings", "outputs"}}`` for ``app.db.save_version``."""
+        return {
+            key: {"settings": self.settings_for(key), "outputs": output.to_dict()}
+            for key, output in self.model_outputs.items()
+        }
+
+    def chart_bundle(self) -> ChartBundle:
+        """The bundle charts draw from: the frozen one when a saved version is showing."""
+        if self.frozen_bundle is not None:
+            return self.frozen_bundle
+        return build_bundle(self.claims, list(self.layers), self.model_outputs)
+
+    def get_view(self, view_key: str, widget: str, default):
+        return self.view_state.get(view_key, {}).get(widget, default)
+
+    def set_view(self, view_key: str, **values) -> None:
+        self.view_state.setdefault(view_key, {}).update(values)
+
+    def changed_note_sections(self) -> list[str]:
+        """Sections whose working note differs from the stored one."""
+        return sorted(
+            key
+            for key in self.notes.keys() | self.notes_baseline.keys()
+            if self.notes.get(key, "")
+            != (self.notes_baseline[key].markdown if key in self.notes_baseline else "")
+        )
+
+    def pending_notes(self) -> list[NoteRecord]:
+        """New note revisions for every changed section, stamped now."""
+        return [
+            NoteRecord.now(key, self.notes.get(key, "")) for key in self.changed_note_sections()
+        ]
+
+    def mark_notes_saved(self, records: list[NoteRecord]) -> None:
+        for record in records:
+            self.notes_baseline[record.section_key] = record
