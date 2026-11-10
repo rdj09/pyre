@@ -118,3 +118,32 @@ def layers_to_frame(layers: list[RILayer]) -> pd.DataFrame:
             row[name] = json.dumps(value) if isinstance(value, (list, dict)) else value
         rows.append(row)
     return pd.DataFrame(rows, columns=columns)
+
+
+def frame_to_payload(df: pd.DataFrame) -> dict:
+    """JSON-able, dtype-preserving encoding of a frame (index dropped) for the DB.
+
+    NaN/NaT become null; datetimes become ISO strings and are restored by
+    ``frame_from_payload`` from the recorded dtypes.
+    """
+    split = json.loads(df.reset_index(drop=True).to_json(orient="split", date_format="iso"))
+    return {
+        "columns": [str(c) for c in df.columns],
+        "dtypes": [str(t) for t in df.dtypes],
+        "data": split["data"],
+    }
+
+
+def frame_from_payload(payload: dict) -> pd.DataFrame:
+    """Inverse of ``frame_to_payload``; raises ValueError on a malformed payload."""
+    try:
+        columns, dtypes, data = payload["columns"], payload["dtypes"], payload["data"]
+        df = pd.DataFrame(data, columns=columns)
+        for col, dtype in zip(columns, dtypes, strict=True):
+            if dtype.startswith("datetime64"):
+                df[col] = pd.to_datetime(df[col]).dt.tz_localize(None)
+            elif dtype != "object":
+                df[col] = df[col].astype(dtype)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"malformed frame payload: {exc}") from exc
+    return df
