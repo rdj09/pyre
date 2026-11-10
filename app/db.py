@@ -1,12 +1,13 @@
 import contextlib
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from app.audit import EditRecord
+from app.notes import NoteRecord
 from pyre import Claims, Exposures, RIContractMetadata, RILayer, __about__
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "workbench.db"
@@ -59,6 +60,44 @@ CREATE TABLE IF NOT EXISTS pricing_edit_log (
     field TEXT NOT NULL,
     old_value TEXT,
     new_value TEXT,
+    edited_at TEXT NOT NULL,
+    edited_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pricing_model_runs (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES pricing_versions(id) ON DELETE CASCADE,
+    model_key TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    outputs_json TEXT NOT NULL,
+    ran_at TEXT NOT NULL,
+    pyre_version TEXT NOT NULL,
+    UNIQUE (version_id, model_key)
+);
+
+CREATE TABLE IF NOT EXISTS pricing_chart_cache (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES pricing_versions(id) ON DELETE CASCADE,
+    chart_key TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    UNIQUE (version_id, chart_key)
+);
+
+CREATE TABLE IF NOT EXISTS pricing_view_state (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES pricing_versions(id) ON DELETE CASCADE,
+    view_key TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    UNIQUE (version_id, view_key)
+);
+
+CREATE TABLE IF NOT EXISTS pricing_notes (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES pricing_versions(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    section_key TEXT NOT NULL,
+    markdown TEXT NOT NULL,
     edited_at TEXT NOT NULL,
     edited_by TEXT NOT NULL
 );
@@ -159,6 +198,8 @@ class VersionSummary:
     inception_date: Optional[str]
     expiration_date: Optional[str]
     has_results: bool
+    has_notes: bool = False
+    models_run: list[str] = field(default_factory=list)
 
 
 class IncompatibleSnapshotError(Exception):
@@ -173,6 +214,191 @@ class IncompatibleSnapshotError(Exception):
         )
 
 
+def _dumps(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=_json_default)
+
+
+def _loads_or_none(text: str) -> Any:
+    """Decode one stored JSON payload; a corrupt row reads as missing, never fatal."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _insert_model_runs(
+    conn: sqlite3.Connection, version_id: int, runs: Mapping[str, Mapping[str, Any]]
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    for model_key, run in runs.items():
+        conn.execute(
+            "INSERT INTO pricing_model_runs ("
+            "version_id, model_key, settings_json, outputs_json, ran_at, pyre_version"
+            ") VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                version_id,
+                model_key,
+                _dumps(run.get("settings", {})),
+                _dumps(run.get("outputs", {})),
+                run.get("ran_at", now),
+                __about__.__version__,
+            ),
+        )
+
+
+def _insert_chart_cache(
+    conn: sqlite3.Connection, version_id: int, charts: Mapping[str, Any], computed_at: str
+) -> None:
+    for chart_key, data in charts.items():
+        conn.execute(
+            "INSERT INTO pricing_chart_cache (version_id, chart_key, data_json, computed_at) "
+            "VALUES (?, ?, ?, ?)",
+            (version_id, chart_key, _dumps(data), computed_at),
+        )
+
+
+def _insert_view_state(
+    conn: sqlite3.Connection, version_id: int, view_state: Mapping[str, Any]
+) -> None:
+    for view_key, value in view_state.items():
+        conn.execute(
+            "INSERT INTO pricing_view_state (version_id, view_key, state_json) VALUES (?, ?, ?)",
+            (version_id, view_key, _dumps(value)),
+        )
+
+
+def _insert_notes(conn: sqlite3.Connection, version_id: int, notes: Sequence[NoteRecord]) -> None:
+    start = conn.execute(
+        "SELECT COALESCE(MAX(seq) + 1, 0) FROM pricing_notes WHERE version_id = ?", (version_id,)
+    ).fetchone()[0]
+    for seq, note in enumerate(notes, start=start):
+        conn.execute(
+            "INSERT INTO pricing_notes ("
+            "version_id, seq, section_key, markdown, edited_at, edited_by"
+            ") VALUES (?, ?, ?, ?, ?, ?)",
+            (version_id, seq, note.section_key, note.markdown, note.edited_at, note.edited_by),
+        )
+
+
+def _touch(conn: sqlite3.Connection, version_id: int) -> None:
+    conn.execute(
+        "UPDATE pricing_versions SET updated_at = ? WHERE id = ?",
+        (datetime.now(timezone.utc).isoformat(), version_id),
+    )
+
+
+def save_model_runs(
+    path: Path, version_id: int, runs: Mapping[str, Mapping[str, Any]]
+) -> None:
+    """Replace a version's stored model runs ({model_key: {"settings", "outputs"}})."""
+    with _connect(path) as conn:
+        conn.execute("DELETE FROM pricing_model_runs WHERE version_id = ?", (version_id,))
+        _insert_model_runs(conn, version_id, runs)
+        _touch(conn, version_id)
+        conn.commit()
+
+
+def save_chart_cache(path: Path, version_id: int, charts: Mapping[str, Any]) -> None:
+    """Replace a version's frozen chart data ({chart_key: JSON-able frame payload})."""
+    with _connect(path) as conn:
+        conn.execute("DELETE FROM pricing_chart_cache WHERE version_id = ?", (version_id,))
+        _insert_chart_cache(conn, version_id, charts, datetime.now(timezone.utc).isoformat())
+        _touch(conn, version_id)
+        conn.commit()
+
+
+def save_view_state(path: Path, version_id: int, view_state: Mapping[str, Any]) -> None:
+    """Replace a version's saved widget/view settings ({view_key: {widget: value}})."""
+    with _connect(path) as conn:
+        conn.execute("DELETE FROM pricing_view_state WHERE version_id = ?", (version_id,))
+        _insert_view_state(conn, version_id, view_state)
+        _touch(conn, version_id)
+        conn.commit()
+
+
+def append_notes(path: Path, version_id: int, notes: Sequence[NoteRecord]) -> None:
+    """Add note revisions to an existing version (insert-only; the latest per section wins).
+
+    Notes are commentary, not pricing inputs, so this never creates a new version.
+    """
+    if not notes:
+        return
+    with _connect(path) as conn:
+        _insert_notes(conn, version_id, notes)
+        _touch(conn, version_id)
+        conn.commit()
+
+
+def load_model_runs(path: Path, version_id: int) -> dict[str, dict[str, Any]]:
+    with _connect(path) as conn:
+        rows = conn.execute(
+            "SELECT model_key, settings_json, outputs_json FROM pricing_model_runs "
+            "WHERE version_id = ? ORDER BY model_key",
+            (version_id,),
+        ).fetchall()
+    runs: dict[str, dict[str, Any]] = {}
+    for model_key, settings_json, outputs_json in rows:
+        settings, outputs = _loads_or_none(settings_json), _loads_or_none(outputs_json)
+        if isinstance(settings, dict) and isinstance(outputs, dict):
+            runs[model_key] = {"settings": settings, "outputs": outputs}
+    return runs
+
+
+def load_chart_cache(path: Path, version_id: int) -> tuple[dict[str, Any], Optional[str]]:
+    """Frozen chart payloads for a version and when they were computed (None if none)."""
+    with _connect(path) as conn:
+        rows = conn.execute(
+            "SELECT chart_key, data_json, computed_at FROM pricing_chart_cache "
+            "WHERE version_id = ? ORDER BY chart_key",
+            (version_id,),
+        ).fetchall()
+    charts: dict[str, Any] = {}
+    computed_at: Optional[str] = None
+    for chart_key, data_json, at in rows:
+        data = _loads_or_none(data_json)
+        if data is not None:
+            charts[chart_key] = data
+            computed_at = at
+    return charts, computed_at
+
+
+def load_view_state(path: Path, version_id: int) -> dict[str, Any]:
+    with _connect(path) as conn:
+        rows = conn.execute(
+            "SELECT view_key, state_json FROM pricing_view_state WHERE version_id = ? "
+            "ORDER BY view_key",
+            (version_id,),
+        ).fetchall()
+    view_state: dict[str, Any] = {}
+    for view_key, state_json in rows:
+        value = _loads_or_none(state_json)
+        if value is not None:
+            view_state[view_key] = value
+    return view_state
+
+
+def _note_rows(conn: sqlite3.Connection, version_id: int) -> list[NoteRecord]:
+    rows = conn.execute(
+        "SELECT section_key, markdown, edited_at, edited_by FROM pricing_notes "
+        "WHERE version_id = ? ORDER BY seq",
+        (version_id,),
+    ).fetchall()
+    return [NoteRecord(*row) for row in rows]
+
+
+def load_notes(path: Path, version_id: int) -> dict[str, NoteRecord]:
+    """The latest note per section for a version."""
+    with _connect(path) as conn:
+        return {note.section_key: note for note in _note_rows(conn, version_id)}
+
+
+def notes_history(path: Path, version_id: int, section_key: str) -> list[NoteRecord]:
+    """Every revision of one section's note, newest first."""
+    with _connect(path) as conn:
+        rows = _note_rows(conn, version_id)
+    return [note for note in reversed(rows) if note.section_key == section_key]
+
+
 def save_version(
     path: Path,
     snapshot: ModelSnapshot,
@@ -182,7 +408,13 @@ def save_version(
     *,
     original: Optional[ModelSnapshot] = None,
     edit_log: Sequence[EditRecord] = (),
+    model_runs: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    charts: Optional[Mapping[str, Any]] = None,
+    view_state: Optional[Mapping[str, Any]] = None,
+    notes: Sequence[NoteRecord] = (),
 ) -> int:
+    """Insert a new version with its audit trail, model runs, frozen charts, view state
+    and notes -- all in one transaction, so a failure persists nothing."""
     blob = _snapshot_to_json(snapshot)
     original_blob = _snapshot_to_json(original) if original is not None else blob
     now = datetime.now(timezone.utc).isoformat()
@@ -238,7 +470,11 @@ def save_version(
                     row["edited_by"],
                 ),
             )
-        conn.commit()  # single commit: version row and log rows persist together or not at all
+        _insert_model_runs(conn, version_id, model_runs or {})
+        _insert_chart_cache(conn, version_id, charts or {}, now)
+        _insert_view_state(conn, version_id, view_state or {})
+        _insert_notes(conn, version_id, notes)
+        conn.commit()  # single commit: version row and child rows persist together or not at all
         return version_id
 
 
@@ -382,6 +618,12 @@ def list_versions(path: Path, *, final_only: bool = False) -> list[VersionSummar
         query += " ORDER BY created_at DESC"
 
         rows = conn.execute(query).fetchall()
+        noted = {r[0] for r in conn.execute("SELECT DISTINCT version_id FROM pricing_notes")}
+        models_run: dict[int, list[str]] = {}
+        for version_id, model_key in conn.execute(
+            "SELECT version_id, model_key FROM pricing_model_runs ORDER BY model_key"
+        ):
+            models_run.setdefault(version_id, []).append(model_key)
 
         summaries = []
         for row in rows:
@@ -398,6 +640,8 @@ def list_versions(path: Path, *, final_only: bool = False) -> list[VersionSummar
                 inception_date=row[9],
                 expiration_date=row[10],
                 has_results=bool(row[11]),
+                has_notes=row[0] in noted,
+                models_run=models_run.get(row[0], []),
             )
             summaries.append(summary)
 
@@ -419,8 +663,12 @@ def copy_version(path: Path, version_id: int, new_label: str) -> int:
 
     original = load_original(path, version_id)
     log = edit_log_for(path, version_id)
+    charts, _computed_at = load_chart_cache(path, version_id)
+    with _connect(path) as conn:
+        note_history = _note_rows(conn, version_id)
 
-    # One transaction: version row, original snapshot and edit log commit together.
+    # One transaction: version row, original snapshot, edit log, model runs, charts,
+    # view state and the full note history commit together.
     new_version_id = save_version(
         path,
         snapshot,
@@ -429,6 +677,10 @@ def copy_version(path: Path, version_id: int, new_label: str) -> int:
         is_final=False,
         original=original,
         edit_log=log,
+        model_runs=load_model_runs(path, version_id),
+        charts=charts,
+        view_state=load_view_state(path, version_id),
+        notes=note_history,
     )
 
     # If the original has results, copy them to the new version
@@ -466,6 +718,14 @@ class ResultsRowDiff:
 
 
 @dataclass
+class ModelOutputChange:
+    model_key: str
+    metric: str
+    old_value: Optional[float]
+    new_value: Optional[float]
+
+
+@dataclass
 class VersionDiff:
     claims_count_old: int
     claims_count_new: int
@@ -479,6 +739,31 @@ class VersionDiff:
     results_changes: list[ResultsRowDiff]
     layers_added: list[int]
     layers_removed: list[int]
+    notes_changed: list[str] = field(default_factory=list)
+    model_output_changes: list[ModelOutputChange] = field(default_factory=list)
+
+
+def _headlines(runs: dict[str, dict[str, Any]]) -> dict[tuple[str, str], Any]:
+    return {
+        (model_key, metric): value
+        for model_key, run in runs.items()
+        for metric, value in (run["outputs"].get("headline") or {}).items()
+    }
+
+
+def _model_output_changes(path: Path, old_id: int, new_id: int) -> list[ModelOutputChange]:
+    old, new = (_headlines(load_model_runs(path, vid)) for vid in (old_id, new_id))
+    return [
+        ModelOutputChange(key[0], key[1], old.get(key), new.get(key))
+        for key in sorted(old.keys() | new.keys())
+        if old.get(key) != new.get(key)
+    ]
+
+
+def _notes_changed(path: Path, old_id: int, new_id: int) -> list[str]:
+    old = {k: n.markdown for k, n in load_notes(path, old_id).items()}
+    new = {k: n.markdown for k, n in load_notes(path, new_id).items()}
+    return sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
 
 
 def _claims_count_and_total_incurred(claims: Optional[Claims]) -> tuple[int, float]:
@@ -575,4 +860,6 @@ def diff_versions(path: Path, version_id_old: int, version_id_new: int) -> Versi
         results_changes=results_changes,
         layers_added=layers_added,
         layers_removed=layers_removed,
+        notes_changed=_notes_changed(path, version_id_old, version_id_new),
+        model_output_changes=_model_output_changes(path, version_id_old, version_id_new),
     )

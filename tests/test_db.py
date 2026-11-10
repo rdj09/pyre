@@ -28,6 +28,10 @@ class TestInitDb(unittest.TestCase):
                 "pricing_results_by_layer_year",
                 "pricing_results_exposures_by_year",
                 "pricing_edit_log",
+                "pricing_model_runs",
+                "pricing_chart_cache",
+                "pricing_view_state",
+                "pricing_notes",
             },
         )
 

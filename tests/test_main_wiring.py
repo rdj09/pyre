@@ -1,6 +1,9 @@
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from app.db import init_db
 from app.main import build_tabs
 from app.service import parse_claims_csv, parse_exposures_csv
 from app.state import WorkbenchState
@@ -19,6 +22,15 @@ def _find(page, name):
 
 class TestTabWiring(unittest.TestCase):
     def setUp(self):
+        # Never touch the real data/workbench.db: every page that reads the DB gets a temp one.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = Path(tmp.name) / "wb.db"
+        init_db(db)
+        for target in ("compare", "model_library", "results"):
+            patcher = mock.patch(f"app.pages.{target}.DB_PATH", db)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.state = WorkbenchState()
         self.state.set_loaded_data(
             claims=parse_claims_csv(DEMO / "claims_demo.csv"),
