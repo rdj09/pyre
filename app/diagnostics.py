@@ -132,3 +132,86 @@ def results_summary(results) -> dict[str, Any]:
         "mean_loss_ratio": float(lr.mean()) if len(lr) else None,
         "year_range": (int(years.min()), int(years.max())) if len(years) else None,
     }
+
+
+# --- additional chart datasets (claims / development / layer views) ----------------------
+
+_NO_DATE = pd.Timestamp("1900-01-01")  # parse_claims_csv's placeholder for a missing date
+
+
+def claims_detail_frame(claims) -> pd.DataFrame:
+    """One row per claim: dates, report lag and capped/uncapped latest amounts."""
+    rows = []
+    for c in claims:
+        meta = c.claims_meta_data
+        loss, report = pd.Timestamp(meta.loss_date), pd.Timestamp(meta.report_date)
+        known = loss > _NO_DATE and report > _NO_DATE
+        rows.append({
+            "claim_id": meta.claim_id,
+            "modelling_year": meta.modelling_year,
+            "loss_date": loss if loss > _NO_DATE else pd.NaT,
+            "report_lag_days": float((report - loss).days) if known else float("nan"),
+            "status": meta.status or "Unknown",
+            "capped_incurred": c.capped_claim_development_history.latest_incurred,
+            "capped_paid": c.capped_claim_development_history.latest_paid,
+        })
+    return pd.DataFrame(rows, columns=[
+        "claim_id", "modelling_year", "loss_date", "report_lag_days", "status",
+        "capped_incurred", "capped_paid",
+    ])
+
+
+def diagonal_paid_vs_incurred(claims) -> pd.DataFrame:
+    paid = triangle_frames(claims, "paid")["latest_diagonal"].rename(columns={"value": "paid"})
+    incurred = triangle_frames(claims, "incurred")["latest_diagonal"].rename(
+        columns={"value": "incurred"}
+    )
+    df = incurred.merge(paid, on="origin_year", how="outer").sort_values("origin_year")
+    df["paid_to_incurred"] = df["paid"] / df["incurred"]
+    return df.reset_index(drop=True)
+
+
+def cdf_frame(claims) -> pd.DataFrame:
+    """Cumulative development factor to ultimate from each age, simple vs volume averages."""
+    tri = Triangle.from_claims(claims, value_type="incurred")
+    rows: list[tuple[int, str, float]] = []
+    for method in ("simple", "volume"):
+        factors = tri.get_average_age_to_age_factors(method=method)
+        cdf = 1.0
+        for dp in sorted(factors, reverse=True):
+            cdf *= factors[dp]
+            rows.append((dp, method, cdf))
+    return pd.DataFrame(rows, columns=["dev_period", "method", "cdf"]).sort_values(
+        ["method", "dev_period"], ignore_index=True
+    )
+
+
+def layer_capacity(layer) -> float:
+    """Annual capacity: the aggregate limit, else the occurrence limit times reinstatements + 1."""
+    if layer.aggregate_limit > 0:
+        return float(layer.aggregate_limit)
+    return float(layer.occurrence_limit) * (1 + int(layer.number_of_reinstatements))
+
+
+def layer_erosion_frame(by_layer_year: pd.DataFrame, layers) -> pd.DataFrame:
+    """Ceded incurred per layer-year against the layer's annual capacity."""
+    capacity = {layer.layer_id: layer_capacity(layer) for layer in layers}
+    df = by_layer_year[["layer_id", "layer_name", "modelling_year", "ceded_incurred"]].copy()
+    df["capacity"] = df["layer_id"].map(capacity).astype(float)
+    df["utilisation"] = df["ceded_incurred"] / df["capacity"].where(df["capacity"] > 0)
+    return df.reset_index(drop=True)
+
+
+def waterfall_frame(claims, by_layer_year: pd.DataFrame, layers) -> pd.DataFrame:
+    """Ground-up capped incurred -> ceded to each layer (100%) -> the signed share."""
+    gross = float(sum(c.capped_claim_development_history.latest_incurred for c in claims))
+    signed = {layer.layer_id: layer.signed_line for layer in layers}
+    rows: list[tuple[str, int, str, float]] = []
+    for (layer_id, layer_name), block in by_layer_year.groupby(["layer_id", "layer_name"]):
+        ceded = float(block["ceded_incurred"].sum())
+        rows += [
+            (str(layer_name), 0, "Ground-up incurred", gross),
+            (str(layer_name), 1, "Ceded to layer (100%)", ceded),
+            (str(layer_name), 2, "Signed share", ceded * signed.get(layer_id, 1.0)),
+        ]
+    return pd.DataFrame(rows, columns=["layer_name", "order", "stage", "amount"])
