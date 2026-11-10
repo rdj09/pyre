@@ -186,6 +186,40 @@ class TestAggregateFeaturesRun(unittest.TestCase):
         self.assertGreaterEqual(results.required_premium_programme, 0.0)
 
 
+class TestAggregateFeaturesSeedAndSimulate(unittest.TestCase):
+    def _features(self):
+        severities = [75_000.0, 120_000.0, 95_000.0, 200_000.0, 60_000.0, 150_000.0, 110_000.0]
+        years = [2018, 2018, 2018, 2019, 2020, 2020, 2020]
+        claims_list = [
+            _claim(f"CLM{i:03d}", year, severity)
+            for i, (year, severity) in enumerate(zip(years, severities))
+        ]
+        exposures_list = [_exposure(year) for year in sorted(set(years))]
+        experience_data = _experience_model_data(claims_list, exposures_list)
+        exposure_data = _exposure_model(exposures_list)
+        return AggregateFeatures(
+            experience_data=experience_data,
+            exposure_data=exposure_data,
+            selections=Selections(experience_data=experience_data, exposure_data=exposure_data),
+            assumptions=ModellingAssumptions(cost_of_capital=0.1, required_rate_of_return=0.08),
+        )
+
+    def test_seeded_run_is_reproducible(self):
+        af = self._features()
+        self.assertEqual(
+            af.run(n_simulations=300, random_seed=42), af.run(n_simulations=300, random_seed=42)
+        )
+
+    def test_simulate_exposes_the_run_simulation_and_its_ceded_losses(self):
+        af = self._features()
+        simulation = af.simulate(n_simulations=200, random_seed=7)
+        losses = simulation.ceded_losses
+        self.assertEqual(set(losses), {1})
+        self.assertEqual(len(losses[1]), 200)
+        self.assertEqual(simulation.output(), af.run(n_simulations=200, random_seed=7))
+        losses[1].clear()  # a copy: mutating it leaves the simulation intact
+        self.assertEqual(len(simulation.ceded_losses[1]), 200)
+
 class TestClaimCountsByModellingYear(unittest.TestCase):
     """``_claim_counts_by_modelling_year`` feeds the frequency fit and must
     include every modelling year with exposure, defaulting claim-free years

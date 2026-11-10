@@ -9,7 +9,7 @@ from ..Exposure.exposure_rating_cost import ExposureModel
 from .selections import Selections
 
 if TYPE_CHECKING:
-    from .simulation_engine import SimulationResults
+    from .simulation_engine import Simulation, SimulationResults
 
 
 @dataclass
@@ -169,7 +169,17 @@ class AggregateFeatures:
             raise ValueError("No frequency distribution could be fit to the experience data")
         return min(results, key=lambda r: r.aic)
 
-    def run(self, n_simulations: int = 10_000) -> "SimulationResults":
+    def run(
+        self, n_simulations: int = 10_000, random_seed: Optional[int] = None
+    ) -> "SimulationResults":
+        """Fit, simulate and return the results; a fixed ``random_seed`` makes it reproducible."""
+        return self.simulate(n_simulations, random_seed).output()
+
+    def simulate(
+        self, n_simulations: int = 10_000, random_seed: Optional[int] = None
+    ) -> "Simulation":
+        """Fit frequency/severity by AIC and return the run :class:`Simulation`, so callers
+        can inspect its ``ceded_losses`` as well as its ``output()``."""
         from .simulation_engine import Simulation
 
         claim_counts = list(self._claim_counts_by_modelling_year().values())
@@ -184,6 +194,7 @@ class AggregateFeatures:
             ri_contract=self._experience_data.ri_contract,
             assumptions=self._assumptions,
             n_simulations=n_simulations,
+            random_seed=random_seed,
         )
         simulation.run()
-        return simulation.output()
+        return simulation

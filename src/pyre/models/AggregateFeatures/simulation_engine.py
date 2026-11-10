@@ -89,6 +89,12 @@ class Simulation:
             self.random_seed,
         )
 
+    @property
+    def ceded_losses(self) -> Dict[int, List[float]]:
+        """Per-layer simulated aggregate ceded loss (one entry per simulated year) from the
+        last :meth:`run`; a copy, so callers cannot disturb the simulation's own data."""
+        return {layer_id: list(losses) for layer_id, losses in self._ceded_losses.items()}
+
     def loss_cost(self) -> Dict[int, float]:
         """Mean simulated aggregate ceded loss per layer, across all
         simulated years."""
