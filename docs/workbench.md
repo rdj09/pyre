@@ -31,8 +31,12 @@ hand needs the same: `PYTHONPATH=. panel serve app/main.py --static-dirs assets=
 | Path | Purpose |
 |---|---|
 | `app/service.py` | Pure-Python core (no `import panel`) — CSV parsing into `Claims`/`Exposures`, form-dict → `RIContractMetadata`/`RILayer`, `run_pricing()` → `PricingResults` (pandas DataFrames). Unit-tested in `tests/test_app_service.py` without a running server. |
-| `app/state.py` | Panel-free shared state (`WorkbenchState`). |
-| `app/pages/` | Panel UI: `contract_config.py`, `data_loading.py`, `results.py`. |
+| `app/state.py` | Panel-free shared state (`WorkbenchState`): inputs, results, rating-model settings/outputs, frozen charts, view settings and notes. |
+| `app/models_service.py` | Panel-free runners for every rating model (experience, burn cost, frequency/severity, exposure, aggregate) — `run_model(key, settings, model_data)`. |
+| `app/chart_cache.py` | Panel-free chart registry and `ChartBundle` (every chart's dataset), its DB encoding and recompute diff. |
+| `app/notes.py`, `app/persistence.py` | Panel-free note sections/records, and save/load/refresh/recompute of model runs, charts, views and notes. |
+| `app/db.py` | SQLite versioning: inputs, results, edit log, model runs, frozen chart data, view state and insert-only notes per version. |
+| `app/pages/` | Panel UI: data loading, contract, results, saved models, compare, `diagnostics.py` + `charts.py`, `models.py` (rating models tab), `notes.py` (notes editor). |
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). Not named `app.py` — Bokeh's script loader would otherwise register the running script as a module named `app`, shadowing the `app` package. |
 | `app/theme.py` | Freyja Consulting branding (Panel-only — colours, type, header/footer, favicon). See "Branding" below. |
 | `app/assets/` | Brand assets: `brand/` (wordmark + favicon SVGs), `fonts/` (self-hosted Montserrat woff2 + licence), `freyja.css` (component stylesheet), `freyja-page.css` (document-level stylesheet). |
@@ -74,6 +78,15 @@ produce no `git diff` for `app/assets/brand/*.svg`.
 3. **Run pricing** — runs `ExperienceModelData` under the hood and shows
    ceded paid/incurred, claim counts, earned premium, and loss ratio per
    layer and modelling year.
+4. **Saved Models** — save a version, then Load / Copy / Delete / Mark final.
+5. **Compare** — diff two versions: inputs, results, rating-model headline
+   figures and which notes changed.
+6. **Diagnostics** — four groups of charts (claims, development &
+   projection, layer & pricing, fits & simulation), each with its own notes.
+7. **Rating models** — burn cost, frequency/severity, exposure rating and the
+   aggregate simulation: set the assumptions, run, and review the headline
+   figures, charts and tables. The simulation uses a stored random seed, so
+   a saved run can be reproduced exactly.
 
 !!! note "What this calculation does (and doesn't) do"
     The workbench applies each layer's loss-to-layer function to trended
@@ -86,6 +99,27 @@ produce no `git diff` for `app/assets/brand/*.svg`.
     known `Trending.calculate_trend_factor` direction bug (see
     [Models: Trending](models.md#trending)), which only affects non-default
     trend factors.
+
+## Notes & saved charts
+
+Every rating model and diagnostics group has a Markdown **notes** editor
+(Write / Preview) for commentary on key choices. Notes are commentary, not
+inputs: editing one never marks results stale. They are saved with
+**Save Version**, or onto the loaded version with **Save notes to version**
+(each save is a new revision; earlier revisions stay viewable). Raw HTML in
+notes is shown as text.
+
+**Save Version** also stores each model's settings and outputs, the full
+dataset behind every chart, and the chart widget settings (paid vs incurred,
+bins, layer filter, open groups). Loading a version draws those **saved
+charts** exactly as they were, labelled "Saved charts from version #N".
+Changing an input or re-running a model switches back to live charts.
+
+- **Refresh from database** reloads the version's charts, view settings,
+  model runs and notes (it asks first if there are unsaved note edits).
+- **Recompute from saved inputs** re-runs the version's saved model settings
+  on its stored inputs and lists any charts that would change; nothing is
+  written until you click **Update saved charts**.
 
 ## CSV formats
 

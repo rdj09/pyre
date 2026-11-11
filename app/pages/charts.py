@@ -188,15 +188,17 @@ def _factor_chart(bundle: ChartBundle, curves: list[str]):
     avg = bundle.get("development.average_factors")
     if avg.empty:
         return _empty(title)
-    plot = _years(avg, "dev_period").hvplot.bar(
-        x="dev_period", y=["simple", "volume"], color=[PALETTE[0], PALETTE[1]], title=title,
-        **CHART,
+    # Numeric development axis for both layers: grouped bars (tuple categories) cannot
+    # share a categorical axis with the fitted lines (string categories).
+    plot = avg.hvplot.scatter(
+        x="dev_period", y=["simple", "volume"], color=[PALETTE[0], PALETTE[1]], size=80,
+        title=title, ylabel="factor", **CHART,
     )
     fits = bundle.get("development.curve_fits")
     if not fits.empty:
         fits = fits[fits["curve"].isin(curves)]
     if not fits.empty:
-        lines = _years(fits, "dev_period").hvplot.line(
+        lines = fits.hvplot.line(
             x="dev_period", y="fitted", by="curve", color=PALETTE[2:], line_width=2, **CHART
         )
         plot = plot * lines
