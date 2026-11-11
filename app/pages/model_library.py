@@ -176,6 +176,9 @@ def build_model_library_page(
         catalog_table.value = _summaries_to_frame(refreshed, edit_counts(DB_PATH))
         count_pane.object = f"{len(refreshed)} saved version(s)"
         version_select.options = _version_options(refreshed)
+        # With no options left (the last version deleted) the Select keeps the stale id.
+        if version_select.value not in {summary.id for summary in refreshed}:
+            version_select.value = None
         _refresh_audit_views()
 
     def _refresh_audit_views(*_events) -> None:

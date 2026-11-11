@@ -137,7 +137,7 @@ pyre/
 
 ## Known Test State
 
-`feature/rust-core`: `pytest` → **535 passed, 2 skipped** (`.venv-dev`, with
+`feature/rust-core`: `pytest` → **577 passed, 2 skipped** (`.venv-dev`, with
 `excel`, `panel` and `curve-fitting` extras; needs a fresh `maturin develop
 --release`). `test_exposure_curve_fitting.py` self-skips without the
 `curve-fitting` extra — install
