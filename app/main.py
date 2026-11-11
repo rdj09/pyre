@@ -17,6 +17,7 @@ from app.pages.contract_config import build_contract_config_page
 from app.pages.data_loading import build_data_loading_page
 from app.pages.diagnostics import build_diagnostics_page
 from app.pages.model_library import build_model_library_page
+from app.pages.models import build_models_page
 from app.pages.results import build_results_page
 from app.state import WorkbenchState
 from app.theme import branded_template
@@ -25,7 +26,7 @@ pn.extension("tabulator")
 
 
 def build_tabs(state: WorkbenchState) -> pn.Tabs:
-    """Build the six workbench tabs and wire their rebuild callbacks."""
+    """Build the seven workbench tabs and wire their rebuild callbacks."""
 
     # Forward-reference closures: each of these is only *called* later (after
     # `tabs` exists below), never at definition time, so it's safe for them to
@@ -46,12 +47,29 @@ def build_tabs(state: WorkbenchState) -> pn.Tabs:
             ("3. Run pricing", _results_page()),
         ]
 
+    def _diagnostics_page():
+        return build_diagnostics_page(state, on_refresh=_on_diagnostics_refresh)
+
+    def _models_page():
+        return build_models_page(state, on_run=_rebuild_diagnostics)
+
     def _rebuild_diagnostics():
-        tabs[5] = ("6. Diagnostics", build_diagnostics_page(state))
+        tabs[5] = ("6. Diagnostics", _diagnostics_page())
+
+    def _rebuild_models():
+        tabs[6] = ("7. Rating models", _models_page())
+
+    def _on_diagnostics_refresh():
+        # Refresh / Update saved charts on tab 6 replace model runs and notes: the
+        # pages showing them (results notes, rating models) must follow. Tab 6
+        # re-renders itself.
+        tabs[2] = ("3. Run pricing", _results_page())
+        _rebuild_models()
 
     def _rebuild_results_and_diagnostics():
         tabs[2] = ("3. Run pricing", _results_page())
         _rebuild_diagnostics()
+        _rebuild_models()  # input edits flag model runs stale
 
     # Never rebuild the tab whose callback is running (unsafe mid-callback; that page
     # refreshes its own tables), and never throw away unsaved form input needlessly.
@@ -69,6 +87,7 @@ def build_tabs(state: WorkbenchState) -> pn.Tabs:
         for i, pair in enumerate(new_tabs):
             tabs[i] = pair
         _rebuild_diagnostics()
+        _rebuild_models()
 
     def _refresh_catalog_tabs():
         # Saving a version (tab 2), or Copying/Deleting one (tab 3 itself),
@@ -89,7 +108,8 @@ def build_tabs(state: WorkbenchState) -> pn.Tabs:
         )
     )
     tabs.append(("5. Compare", build_compare_page(state)))
-    tabs.append(("6. Diagnostics", build_diagnostics_page(state)))
+    tabs.append(("6. Diagnostics", _diagnostics_page()))
+    tabs.append(("7. Rating models", _models_page()))
     return tabs
 
 

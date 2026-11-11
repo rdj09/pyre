@@ -22,15 +22,18 @@ from app.db import (
     DB_PATH,
     IncompatibleSnapshotError,
     LayerFieldChange,
+    ModelOutputChange,
     ResultsRowDiff,
     VersionDiff,
     VersionSummary,
     diff_versions,
     list_versions,
 )
+from app.notes import NOTE_SECTIONS
 from app.state import WorkbenchState
 from app.tables import make_table
 
+MODEL_CHANGES_COLUMNS = [field.name for field in dataclasses.fields(ModelOutputChange)]
 LAYER_CHANGES_COLUMNS = [field.name for field in dataclasses.fields(LayerFieldChange)]
 RESULTS_CHANGES_COLUMNS = [field.name for field in dataclasses.fields(ResultsRowDiff)] + [
     "ceded_incurred_delta"
@@ -94,6 +97,9 @@ def _summary_markdown(diff: VersionDiff) -> str:
         lines.append(f"**Layers added:** {', '.join(str(i) for i in diff.layers_added)}")
     if diff.layers_removed:
         lines.append(f"**Layers removed:** {', '.join(str(i) for i in diff.layers_removed)}")
+    if diff.notes_changed:
+        titles = [NOTE_SECTIONS[k].title if k in NOTE_SECTIONS else k for k in diff.notes_changed]
+        lines.append(f"**Notes changed:** {', '.join(titles)}")
     return "\n\n".join(lines)
 
 
@@ -114,6 +120,9 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
     )
     results_changes_table = make_table(
         _empty_frame(RESULTS_CHANGES_COLUMNS), name="Results changes"
+    )
+    model_changes_table = make_table(
+        _empty_frame(MODEL_CHANGES_COLUMNS), name="Model headline changes"
     )
     summary_pane = pn.pane.Markdown("")
 
@@ -146,6 +155,10 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
 
         layer_changes_table.value = _layer_changes_frame(diff.layer_changes)
         results_changes_table.value = _results_changes_frame(diff.results_changes)
+        model_changes_table.value = pd.DataFrame(
+            [dataclasses.asdict(c) for c in diff.model_output_changes],
+            columns=MODEL_CHANGES_COLUMNS,
+        )
         summary_pane.object = _summary_markdown(diff)
 
         status.object = f"Compared version #{id_old} (older) against #{id_new} (newer)."
@@ -162,6 +175,8 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
         layer_changes_table,
         "### Results changes",
         results_changes_table,
-        "### Claims / exposures summary",
+        "### Rating model headline changes",
+        model_changes_table,
+        "### Claims / exposures / notes summary",
         summary_pane,
     )

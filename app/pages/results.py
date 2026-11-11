@@ -20,6 +20,9 @@ from app.db import (
     save_version,
 )
 from app.diagnostics import results_summary
+from app.models_service import MODEL_TITLES, experience_output
+from app.pages.notes import build_notes_editor
+from app.persistence import recompute_saved, save_kwargs, write_recompute
 from app.service import run_pricing
 from app.state import STALE_TEXT, WorkbenchState
 from app.tables import make_table
@@ -67,6 +70,9 @@ def _save_current(state: WorkbenchState, label: str) -> int | str:
     """
     if state.results_stale:
         return STALE_TEXT
+    if state.stale_models:
+        names = ", ".join(MODEL_TITLES[k] for k in sorted(state.stale_models))
+        return f"Inputs changed since these models were run — re-run them before saving: {names}."
     model_data = state.last_run_model_data
     if state.results is not None and model_data is not None:
         snapshot = ModelSnapshot(
@@ -91,6 +97,7 @@ def _save_current(state: WorkbenchState, label: str) -> int | str:
         contract_metadata=snapshot.contract_metadata,
         layers=state.original_layers if state.original_layers is not None else snapshot.layers,
     )
+    extras = save_kwargs(state)
     new_version_id = save_version(
         DB_PATH,
         snapshot,
@@ -98,7 +105,9 @@ def _save_current(state: WorkbenchState, label: str) -> int | str:
         parent_id=state.loaded_version_id,
         original=original,
         edit_log=state.edit_log,
+        **extras,
     )
+    state.notes_baseline = {note.section_key: note for note in extras["notes"]}
     if model_data is not None and state.results is not None:
         save_results(
             DB_PATH,
@@ -107,6 +116,38 @@ def _save_current(state: WorkbenchState, label: str) -> int | str:
             summarize_exposures_by_year(model_data),
         )
     return new_version_id
+
+
+def _write_models_and_notes(state: WorkbenchState, buffer: io.BytesIO) -> None:
+    """Add the rating models' headline figures and the pricing notes to an export."""
+    headlines = [
+        [MODEL_TITLES[key], metric, value, "stale" if key in state.stale_models else ""]
+        for key, output in state.model_outputs.items()
+        for metric, value in output.headline.items()
+    ]
+    if headlines:
+        write_table(
+            headers=["model", "metric", "value", "status"],
+            rows=headlines,
+            path=buffer,
+            sheet_name="ModelHeadlines",
+        )
+    notes = [
+        [key, text, *(
+            [state.notes_baseline[key].edited_at, state.notes_baseline[key].edited_by]
+            if key in state.notes_baseline and key not in state.changed_note_sections()
+            else ["(unsaved)", ""]
+        )]
+        for key, text in sorted(state.notes.items())
+        if text
+    ]
+    if notes:
+        write_table(
+            headers=["section", "markdown", "edited_at", "edited_by"],
+            rows=notes,
+            path=buffer,
+            sheet_name="Notes",
+        )
 
 
 def _summary_strip(state: WorkbenchState) -> pn.Row:
@@ -218,6 +259,7 @@ def build_results_page(
                 path=buffer,
                 sheet_name="EditLog",
             )
+        _write_models_and_notes(state, buffer)
         buffer.seek(0)
         return buffer
 
@@ -255,6 +297,7 @@ def build_results_page(
                 claims=claims, exposures=exposures, ri_contract=contract
             )
             state.results = run_pricing(claims, exposures, contract)
+            state.record_model_run("experience", experience_output(state.results))
             results_table.value = state.results.by_layer_year
             exposures_table.value = state.results.exposures_by_year
             summary_slot[:] = [_summary_strip(state)]
@@ -350,8 +393,16 @@ def build_results_page(
             summarize_by_layer_year(model_data),
             summarize_exposures_by_year(model_data),
         )
+        # Re-run every saved model on the same stored inputs and re-freeze the charts.
+        recompute = recompute_saved(DB_PATH, state.loaded_version_id)
+        write_recompute(DB_PATH, state.loaded_version_id, recompute)
+        state.model_settings.update(recompute.settings)
+        state.model_outputs = dict(recompute.outputs)
+        state.stale_models = set()
+        state.frozen_bundle = recompute.bundle
         status.object = (
-            f"Recalculated and updated cached results for version #{state.loaded_version_id}."
+            f"Recalculated and updated cached results, model runs and charts for version "
+            f"#{state.loaded_version_id}."
         )
         status.alert_type = "success"
         export_button.visible = True
@@ -371,4 +422,5 @@ def build_results_page(
         exposures_table,
         pn.Row(version_label_input, save_version_button, recalculate_button),
         export_button,
+        build_notes_editor(state, "experience", DB_PATH),
     )

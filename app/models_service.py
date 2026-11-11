@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from app.frames import frame_from_payload, frame_to_payload
-from app.service import run_pricing
+from app.service import PricingResults, run_pricing
 from pyre import Claims, ExperienceModelData, IBNERPatternExtractor, Triangle
 from pyre.enums import CurveType, FrequencyDistribution, SeverityDistribution
 from pyre.models.AggregateFeatures.aggregate_features import AggregateFeatures, ModellingAssumptions
@@ -135,7 +135,11 @@ def _experience_defaults() -> dict[str, Any]:
 
 
 def _run_experience(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
-    results = run_pricing(data.claims, data.exposures, data.ri_contract)
+    return experience_output(run_pricing(data.claims, data.exposures, data.ri_contract))
+
+
+def experience_output(results: PricingResults) -> ModelOutput:
+    """Experience-rating ``PricingResults`` (tab 3's run) as a ``ModelOutput``."""
     byly = results.by_layer_year
     headline: dict[str, float] = {"total_ceded_incurred": float(byly["ceded_incurred"].sum())}
     for layer_name, total in byly.groupby("layer_name", sort=False)["ceded_incurred"].sum().items():

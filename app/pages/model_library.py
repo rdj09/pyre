@@ -34,6 +34,7 @@ from app.db import (
     set_final,
 )
 from app.frames import claims_to_frame, exposures_to_frame
+from app.persistence import load_presentation
 from app.service import PricingResults
 from app.state import WorkbenchState
 from app.tables import make_table
@@ -47,6 +48,8 @@ CATALOG_COLUMNS = [
     "expiration_date",
     "created_at",
     "edits",
+    "models",
+    "notes",
 ]
 
 CATALOG_TITLES = {
@@ -58,6 +61,8 @@ CATALOG_TITLES = {
     "expiration_date": "Expiration",
     "created_at": "Created",
     "edits": "Edits",
+    "models": "Models run",
+    "notes": "Notes",
 }
 
 LOG_COLUMNS = [
@@ -78,8 +83,14 @@ def _summaries_to_frame(
     counts = counts or {}
     rows = []
     for summary in summaries:
-        row = {col: getattr(summary, col) for col in CATALOG_COLUMNS if col != "edits"}
+        row = {
+            col: getattr(summary, col)
+            for col in CATALOG_COLUMNS
+            if col not in ("edits", "models", "notes")
+        }
         row["edits"] = counts.get(summary.id, 0)
+        row["models"] = ", ".join(summary.models_run)
+        row["notes"] = summary.has_notes
         rows.append(row)
     return pd.DataFrame(rows, columns=CATALOG_COLUMNS)
 
@@ -91,8 +102,9 @@ def _version_options(summaries: list[VersionSummary]) -> dict[str, int]:
     return {f"{summary.id}: {summary.label}": summary.id for summary in summaries}
 
 
-def _load_into_state(state: WorkbenchState, version_id: int) -> None:
-    """Load a saved version (working copy, original, edit log, cached results) into state."""
+def _load_into_state(state: WorkbenchState, version_id: int) -> list[str]:
+    """Load a saved version into state: working copy, original, edit log, cached results,
+    model runs, frozen charts, view settings and notes. Returns unreadable-piece problems."""
     snapshot, by_layer_year, exposures_by_year = load_version(DB_PATH, version_id)
     original = load_original(DB_PATH, version_id)
     edit_log = edit_log_for(DB_PATH, version_id)
@@ -121,6 +133,7 @@ def _load_into_state(state: WorkbenchState, version_id: int) -> None:
         )
     else:
         state.results = None
+    return load_presentation(state, DB_PATH, version_id)
 
 
 def _log_frame(log) -> pd.DataFrame:
@@ -187,13 +200,19 @@ def build_model_library_page(
             status.alert_type = "warning"
             return
         try:
-            _load_into_state(state, version_id)
+            problems = _load_into_state(state, version_id)
         except IncompatibleSnapshotError as exc:
             status.object = str(exc)
             status.alert_type = "danger"
             return
-        status.object = f"Loaded version #{version_id}. See tabs 1-3 for the loaded contract."
+        status.object = (
+            f"Loaded version #{version_id}. See tabs 1-3 for the loaded contract, "
+            "6 for its saved charts and 7 for its rating models."
+        )
         status.alert_type = "success"
+        if problems:
+            status.object += " " + " ".join(problems)
+            status.alert_type = "warning"
         on_load()
 
     def _on_copy(_event):
@@ -227,6 +246,8 @@ def build_model_library_page(
             state.loaded_version_id = None
             state.results = None
             state.clear_last_run()
+            state.frozen_bundle = None  # its saved charts no longer exist
+            state.notes_baseline = {}
         _refresh_catalog()
         status.object = f"Deleted version #{version_id}."
         status.alert_type = "success"

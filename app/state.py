@@ -159,7 +159,15 @@ class WorkbenchState:
         """The bundle charts draw from: the frozen one when a saved version is showing."""
         if self.frozen_bundle is not None:
             return self.frozen_bundle
-        return build_bundle(self.claims, list(self.layers), self.model_outputs)
+        outputs = dict(self.model_outputs)
+        if "experience" not in outputs and self.results is not None:
+            # Tab 3's results (a live run, or cached rows of a version saved before
+            # model runs were stored) feed the layer charts.
+            outputs["experience"] = ModelOutput(frames={
+                "by_layer_year": self.results.by_layer_year,
+                "exposures_by_year": self.results.exposures_by_year,
+            })
+        return build_bundle(self.claims, list(self.layers), outputs)
 
     def get_view(self, view_key: str, widget: str, default):
         return self.view_state.get(view_key, {}).get(widget, default)
