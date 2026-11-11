@@ -43,6 +43,7 @@ OPTIONS: dict[tuple[str, str], list] = {
     ("freq_sev", "frequency"): [d.name for d in FrequencyDistribution],
     ("exposure", "curve"): [c.name for c in ExposureCurveType],
     ("exposure", "mixed_curve"): list(mixed_expo_curves.__members__),
+    ("exposure", "parameter_source"): ["manual", "fitted"],
 }
 
 

@@ -87,13 +87,22 @@ produce no `git diff` for `app/assets/brand/*.svg`.
    aggregate simulation: set the assumptions, run, and review the headline
    figures, charts and tables. The simulation uses a stored random seed, so
    a saved run can be reproduced exactly.
+    - **Burn cost** takes annual claim and exposure trend rates and a base
+      year (0 = the latest year); each past year is inflated by
+      `(1 + rate) ** (base - year)` and the factors are shown per year.
+    - **Exposure rating** shows the implied increased limits factors
+      (curve value relative to a base position). With *Parameter source* set
+      to *fitted*, the selected curve type is fitted to the claims' empirical
+      exposure curve (`E[min(X, p·MPL)] / E[min(X, MPL)]`, MPL defaulting to
+      the largest claim) — this needs the `curve-fitting` extra; without it
+      the manual parameters are used and a note says so.
 
 !!! note "What this calculation does (and doesn't) do"
     The workbench applies each layer's loss-to-layer function to trended
     claims and aggregates by modelling year — the same calculation
     documented in [Models: `ExperienceModelData`](models.md#experiencemodeldata-the-central-entry-point).
     It does **not** apply development factors, IBNER, or non-trivial trend
-    factors in v1 — `run_pricing()` builds `ExperienceModelData` with its
+    factors (the Rating models tab's burn cost does) — `run_pricing()` builds `ExperienceModelData` with its
     default trend factors (all `1.0`), so burn costs are undeveloped,
     un-trended ceded losses over earned exposure. This also sidesteps the
     known `Trending.calculate_trend_factor` direction bug (see

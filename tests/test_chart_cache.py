@@ -81,7 +81,8 @@ class TestBundle(unittest.TestCase):
 
     def test_full_bundle_has_every_registered_chart(self):
         bundle = build_bundle(self.data.claims, self.layers, _outputs(self.data))
-        self.assertEqual(set(bundle.frames), set(CHART_REGISTRY))
+        # The empirical exposure curve only exists when its parameters are fitted.
+        self.assertEqual(set(bundle.frames), set(CHART_REGISTRY) - {"fits.exposure_empirical"})
         self.assertLessEqual({spec.group for spec in CHART_REGISTRY.values()}, set(GROUPS))
 
     def test_no_models_means_no_model_charts(self):

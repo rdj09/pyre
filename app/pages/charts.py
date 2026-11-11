@@ -367,6 +367,7 @@ def _fits_group(state: WorkbenchState, bundle: ChartBundle) -> list:
         _pane(_severity_cdf(bundle)),
         _pane(_frequency_pmf(bundle)),
         _pane(_exposure_curve(bundle)),
+        _pane(_ilf_curve(bundle)),
         _pane(_exposure_by_layer(bundle)),
         pn.Row(sim_layer),
         sim,
@@ -421,8 +422,24 @@ def _exposure_curve(bundle: ChartBundle):
     curve = bundle.get("fits.exposure_curve")
     if curve.empty:
         return _empty(_title("fits.exposure_curve"), _needs("exposure"))
-    return curve.hvplot.line(x="position", y="value", color=PALETTE[0],
+    plot = curve.hvplot.line(x="position", y="value", color=PALETTE[0], label="selected curve",
                              title=_title("fits.exposure_curve"), **CHART)
+    empirical = bundle.get("fits.exposure_empirical")
+    if not empirical.empty:  # parameters were fitted: show what they were fitted to
+        plot = plot * empirical.hvplot.scatter(
+            x="position", y="value", color=PALETTE[1], label="claims (empirical)", **CHART
+        )
+    return plot
+
+
+def _ilf_curve(bundle: ChartBundle):
+    curve = bundle.get("fits.exposure_curve")
+    title = "Implied increased limits factors"
+    if curve.empty or "ilf" not in curve or curve["ilf"].isna().all():
+        return _empty(title, _needs("exposure"))
+    return curve[curve["position"] > 0].hvplot.line(
+        x="position", y="ilf", color=PALETTE[4], title=title, ylabel="ILF", **CHART
+    )
 
 
 def _exposure_by_layer(bundle: ChartBundle):
@@ -442,7 +459,7 @@ def _first_sim_layer(bundle: ChartBundle):
 MODEL_CHARTS = {
     "burn_cost": [_burn_cost, _ultimates],
     "freq_sev": [_severity_cdf, _frequency_pmf],
-    "exposure": [_exposure_curve, _exposure_by_layer],
+    "exposure": [_exposure_curve, _ilf_curve, _exposure_by_layer],
     "aggregate": [_first_sim_layer],
 }
 

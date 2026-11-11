@@ -78,6 +78,8 @@ CHART_REGISTRY: dict[str, ChartSpec] = {
     "fits.frequency_pmf": ChartSpec("fits", "Frequency: observed vs fitted", "freq_sev",
                                     "frequency_pmf"),
     "fits.exposure_curve": ChartSpec("fits", "Exposure curve", "exposure", "curve"),
+    "fits.exposure_empirical": ChartSpec("fits", "Empirical exposure curve", "exposure",
+                                         "empirical_curve"),
     "fits.exposure_by_layer": ChartSpec("fits", "Exposure rating cost by layer", "exposure",
                                         "by_layer"),
     "fits.sim_histogram": ChartSpec("fits", "Simulated ceded loss", "aggregate",

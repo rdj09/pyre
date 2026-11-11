@@ -167,10 +167,50 @@ def _burn_cost_defaults() -> dict[str, Any]:
         "manual_dev": {},
         "a_priori": 0.0,
         "a_priori_by_year": {},
+        "claim_trend": 0.0,
+        "exposure_trend": 0.0,
+        "trend_base_year": 0,  # 0 = the latest modelling year
     }
 
 
+def trend_indices(years, annual_rate: float, base_year: int) -> dict[int, float]:
+    """Cumulative ``Trending`` indices for an annual rate: ``(1 + rate) ** (year - base)``.
+
+    ``Trending`` divides by the index, so a past year is inflated by
+    ``(1 + rate) ** (base - year)`` -- the convention documented for ``Trending``.
+    """
+    return {int(y): (1.0 + annual_rate) ** (int(y) - base_year) for y in years}
+
+
+def _trended(settings: dict[str, Any], data: ExperienceModelData) -> tuple[
+    ExperienceModelData, dict[int, float], dict[int, float]
+]:
+    """A copy of ``data`` with the settings' trend applied (``data`` itself is untouched),
+    plus the claim and exposure multipliers per year."""
+    claim_rate, exposure_rate = float(settings["claim_trend"]), float(settings["exposure_trend"])
+    claim_years = {c.claims_meta_data.modelling_year for c in data.claims.claims}
+    years = sorted(claim_years | set(data.exposures.modelling_years))
+    base = int(settings["trend_base_year"]) or max(years)
+    no_trend = {y: 1.0 for y in years}
+    if claim_rate == 0.0 and exposure_rate == 0.0:
+        return data, no_trend, dict(no_trend)
+    trended = ExperienceModelData(
+        claims=data.claims, exposures=data.exposures, ri_contract=data.ri_contract
+    )
+    claim_idx = trend_indices([*years, base], claim_rate, base)
+    exposure_idx = trend_indices([*years, base], exposure_rate, base)
+    trended.update_trend_factors(
+        exposure_trend_factors=exposure_idx, claim_trend_factors=claim_idx, base_year=base
+    )
+    return (
+        trended,
+        {y: 1.0 / claim_idx[y] for y in years},
+        {y: 1.0 / exposure_idx[y] for y in years},
+    )
+
+
 def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+    data, claim_trend, exposure_trend = _trended(settings, data)
     layers = list(data.ri_contract.layers)
     layer_id = settings["layer_id"] if settings["layer_id"] is not None else layers[0].layer_id
     years = list(data.exposures.modelling_years)
@@ -201,12 +241,14 @@ def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> Model
             "method": methods[year].name,
             "a_priori": a_priori[year],
             "weight": weights[year],
+            "claim_trend_factor": claim_trend.get(year, 1.0),
+            "exposure_trend_factor": exposure_trend.get(year, 1.0),
             "ultimate": burn[year] * earned,
             "burn_cost": burn[year],
         })
     by_year = pd.DataFrame(rows, columns=[
         "modelling_year", "latest_incurred", "earned", "dev_factor", "method", "a_priori",
-        "weight", "ultimate", "burn_cost",
+        "weight", "claim_trend_factor", "exposure_trend_factor", "ultimate", "burn_cost",
     ])
     if by_year.empty:
         return ModelOutput(notes=notes + [f"Layer {layer_id}: no years with claims and exposure."])
@@ -379,7 +421,54 @@ def _exposure_defaults() -> dict[str, Any]:
         "riebesell_base_limit": 1_000_000.0,
         "mixed_curve": "CURVE_ONE",
         "expected_loss_ratio": 0.6,
+        "parameter_source": "manual",  # or "fitted" to the claims' empirical curve
+        "fit_mpl": 0.0,  # maximum possible loss for the empirical curve; 0 = largest claim
+        "ilf_base_position": 0.1,  # ILF = G(position) / G(base position)
     }
+
+
+def empirical_exposure_curve(sizes: list[float], mpl: float, points: int = 50) -> pd.DataFrame:
+    """Empirical exposure curve of claim sizes: ``E[min(X, p*MPL)] / E[min(X, MPL)]``."""
+    x = np.asarray([s for s in sizes if s > 0], dtype=float)
+    if x.size == 0 or mpl <= 0:
+        return pd.DataFrame(columns=["position", "value"])
+    total = np.minimum(x, mpl).mean()
+    grid = np.linspace(1.0 / points, 1.0, points)
+    return pd.DataFrame(
+        {"position": grid, "value": [np.minimum(x, p * mpl).mean() / total for p in grid]}
+    )
+
+
+def _fit_exposure_parameters(
+    curve: ExposureCurveType, settings: dict[str, Any], data: ExperienceModelData
+) -> tuple[dict, pd.DataFrame, float]:
+    """Fit ``curve`` to the claims' empirical exposure curve; returns params, data, R-squared.
+
+    Raises ImportError without the ``curve-fitting`` extra (scipy/matplotlib).
+    """
+    from pyre.models.Exposure.exposure_curve_fitting import ExposureCurveFitter
+
+    sizes = [c.capped_claim_development_history.latest_incurred for c in data.claims.claims]
+    mpl = float(settings["fit_mpl"]) or max(sizes, default=0.0)
+    empirical = empirical_exposure_curve(sizes, mpl)
+    if empirical.empty:
+        raise ValueError("no positive claim sizes to fit an exposure curve to")
+    fitter = ExposureCurveFitter(empirical["position"].tolist(), empirical["value"].tolist())
+    if curve == ExposureCurveType.MBBEFD:
+        c, r2 = fitter.fit_mbbefd()
+        return {"curve": float(c)}, empirical, float(r2)
+    if curve == ExposureCurveType.RIEBESELL:
+        z, r2 = fitter.fit_riebesell()
+        return (
+            {"z_value": float(z), "base_limit": float(settings["riebesell_base_limit"])},
+            empirical, float(r2),
+        )
+    mus, weights, r2 = fitter.fit_mixed_exponential()
+    return (
+        {"parameters_mus": [float(m) for m in mus],
+         "parameter_weights": [float(w) for w in weights]},
+        empirical, float(r2),
+    )
 
 
 def exposure_curve_parameters(settings: dict[str, Any]) -> tuple[ExposureCurveType, dict]:
@@ -400,6 +489,25 @@ def exposure_curve_parameters(settings: dict[str, Any]) -> tuple[ExposureCurveTy
 
 def _run_exposure(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
     curve, params = exposure_curve_parameters(settings)
+    notes: list[str] = []
+    extra_frames: dict[str, pd.DataFrame] = {}
+    fit_headline: dict[str, float] = {}
+    if settings["parameter_source"] == "fitted":
+        try:
+            params, extra_frames["empirical_curve"], r2 = _fit_exposure_parameters(
+                curve, settings, data
+            )
+            fit_headline["fit_r_squared"] = r2
+            notes.append(
+                f"{curve.name} parameters fitted to the claims' empirical exposure curve "
+                f"(R-squared {r2:.3f}): {json.dumps(params, sort_keys=True)}."
+            )
+        except ImportError:
+            notes.append("Fitting needs the curve-fitting extra "
+                         "(pip install -e \".[curve-fitting]\"); using the manual parameters.")
+        except Exception as exc:
+            notes.append(f"Exposure curve fit failed ({type(exc).__name__}: {exc}); "
+                         "using the manual parameters.")
     elr = float(settings["expected_loss_ratio"])
     model = ExposureModel(data.exposures, data.ri_contract, curve, params)
     shares = model.calculate_all_shares()
@@ -431,12 +539,21 @@ def _run_exposure(settings: dict[str, Any], data: ExperienceModelData) -> ModelO
         [(float(x), calculate_curve(curve, params, float(x))) for x in grid],
         columns=["position", "value"],
     )
-    headline = {"total_rating_cost": float(by_layer["rating_cost"].sum())}
+    base = float(settings["ilf_base_position"])
+    base_value = calculate_curve(curve, params, base) if 0 < base <= 1 else 0.0
+    if base_value > 0:
+        curve_frame["ilf"] = curve_frame["value"] / base_value
+    else:
+        curve_frame["ilf"] = float("nan")
+        notes.append(f"No ILF: the curve is zero at base position {base}.")
+    headline = {"total_rating_cost": float(by_layer["rating_cost"].sum()), **fit_headline}
     for _, row in by_layer.iterrows():
         headline[f"rating_cost[{row['layer_name']}]"] = float(row["rating_cost"])
     return ModelOutput(
-        frames={"shares": shares_frame, "by_layer": by_layer, "curve": curve_frame},
+        frames={"shares": shares_frame, "by_layer": by_layer, "curve": curve_frame,
+                **extra_frames},
         headline=headline,
+        notes=notes,
     )
 
 
