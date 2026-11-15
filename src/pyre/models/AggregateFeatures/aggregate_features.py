@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, Optional
+from typing import TYPE_CHECKING, Dict, Optional, Tuple
 
 from ...enums import FrequencyDistribution, SeverityDistribution
 from ...treaty.contracts import RIContract
@@ -170,24 +170,34 @@ class AggregateFeatures:
         return min(results, key=lambda r: r.aic)
 
     def run(
-        self, n_simulations: int = 10_000, random_seed: Optional[int] = None
+        self,
+        n_simulations: int = 10_000,
+        random_seed: Optional[int] = None,
+        chunk_size: Optional[int] = None,
     ) -> "SimulationResults":
         """Fit, simulate and return the results; a fixed ``random_seed`` makes it reproducible."""
-        return self.simulate(n_simulations, random_seed).output()
+        return self.simulate(n_simulations, random_seed, chunk_size).output()
+
+    def fit_distributions(self) -> Tuple[FitResult, FitResult]:
+        """``(frequency_fit, severity_fit)``: the lowest-AIC frequency and severity fits to
+        the experience data. Depends only on the data, never on the layers' terms, so a
+        caller can cache it (and the ground-up simulation) across layer changes."""
+        claim_counts = list(self._claim_counts_by_modelling_year().values())
+        best_severity = self._fit_best_severity(self._ibner_pattern())
+        best_frequency = self._fit_best_frequency(claim_counts)
+        return best_frequency, best_severity
 
     def simulate(
-        self, n_simulations: int = 10_000, random_seed: Optional[int] = None
+        self,
+        n_simulations: int = 10_000,
+        random_seed: Optional[int] = None,
+        chunk_size: Optional[int] = None,
     ) -> "Simulation":
         """Fit frequency/severity by AIC and return the run :class:`Simulation`, so callers
-        can inspect its ``ceded_losses`` as well as its ``output()``."""
+        can inspect its ``ceded_losses`` and ``ground_up`` as well as its ``output()``."""
         from .simulation_engine import Simulation
 
-        claim_counts = list(self._claim_counts_by_modelling_year().values())
-        ibner_dev_pattern = self._ibner_pattern()
-
-        best_severity = self._fit_best_severity(ibner_dev_pattern)
-        best_frequency = self._fit_best_frequency(claim_counts)
-
+        best_frequency, best_severity = self.fit_distributions()
         simulation = Simulation(
             frequency_fit=best_frequency,
             severity_fit=best_severity,
@@ -195,6 +205,7 @@ class AggregateFeatures:
             assumptions=self._assumptions,
             n_simulations=n_simulations,
             random_seed=random_seed,
+            chunk_size=chunk_size,
         )
         simulation.run()
         return simulation
