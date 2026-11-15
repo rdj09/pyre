@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.service import parse_claims_csv, parse_exposures_csv, run_pricing  # noqa: E402
-from pyre import Claims  # noqa: E402
+from pyre import Claims, _core  # noqa: E402
 from pyre.claims.triangles import Triangle  # noqa: E402
 from pyre.enums import FrequencyDistribution, SeverityDistribution  # noqa: E402
 from pyre.models.AggregateFeatures.aggregate_features import ModellingAssumptions  # noqa: E402
@@ -36,12 +36,14 @@ def pricing_pipeline() -> None:
     run_pricing(claims, exposures, make_contract())
 
 
+FREQ = ("POISSON", {"lambda": 5.0})
+SEV = ("LOGNORMAL", {"mu": 12.0, "sigma": 1.5})
+
+
 def simulation_10k() -> None:
     Simulation(
-        frequency_fit=FitResult(FrequencyDistribution.POISSON, {"lambda": 5.0}, 0.0, 0.0),
-        severity_fit=FitResult(
-            SeverityDistribution.LOGNORMAL, {"mu": 12.0, "sigma": 1.5}, 0.0, 0.0
-        ),
+        frequency_fit=FitResult(FrequencyDistribution.POISSON, FREQ[1], 0.0, 0.0),
+        severity_fit=FitResult(SeverityDistribution.LOGNORMAL, SEV[1], 0.0, 0.0),
         ri_contract=make_contract(),
         assumptions=ModellingAssumptions(cost_of_capital=0.1, required_rate_of_return=0.1),
         n_simulations=10_000,
@@ -49,10 +51,31 @@ def simulation_10k() -> None:
     ).run()
 
 
+GROUND_UP_10K = _core.simulate_ground_up(*FREQ, *SEV, 10_000, 42)
+LAYERS = make_contract().layers
+
+
+def apply_layers_10k() -> None:
+    """Re-price the 4 layers on cached ground-up losses."""
+    _core.apply_layers(GROUND_UP_10K, LAYERS)
+
+
+def apply_one_layer_10k() -> None:
+    """Re-price one edited layer on cached ground-up losses: what a layer edit costs."""
+    _core.apply_layers(GROUND_UP_10K, LAYERS[:1])
+
+
+def ground_up_10k() -> None:
+    _core.simulate_ground_up(*FREQ, *SEV, 10_000, 42)
+
+
 def main() -> None:
     rows = [
         ("demo claims -> Triangle.from_claims -> run_pricing", median_seconds(pricing_pipeline)),
         ("Simulation.run(), 10k sims, 4 layers", median_seconds(simulation_10k)),
+        ("simulate_ground_up, 10k sims", median_seconds(ground_up_10k)),
+        ("apply_layers on cached ground-up, 10k sims, 4 layers", median_seconds(apply_layers_10k)),
+        ("apply_layers on cached ground-up, 10k sims, 1 layer", median_seconds(apply_one_layer_10k)),
     ]
     print(f"Python {sys.version.split()[0]}, median of {RUNS} runs\n")
     print("| Benchmark | Median (s) |")
