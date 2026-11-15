@@ -82,8 +82,25 @@ class RILayer:
     def written_line_premium(self) -> float: ...
     @property
     def signed_line_premium(self) -> float: ...
-    def loss_to_layer_fn(self, gross_amount: float) -> float: ...
+    def loss_to_layer_fn(self, gross_amount: float) -> float:
+        """Per-occurrence loss to the layer. ``QUOTA_SHARE`` returns ``cession * gross``;
+        ``AGGREGATE_STOP_LOSS`` applies the occurrence XoL formula here, but its annual
+        terms (:meth:`annual_ceded`) use the ground-up sum instead."""
     def loss_to_layer_many(self, amounts: Sequence[float]) -> list[float]: ...
+    @property
+    def aggregate_capacity(self) -> float:
+        """Annual capacity: ``aggregate_limit`` if > 0; else ``occurrence_limit * (1 + k)``
+        for an ``EXCESS_OF_LOSS``/``FRANCHISE_DEDUCTIBLE`` layer with ``k > 0``
+        reinstatements; else ``inf`` (legacy 0/0 = unlimited)."""
+    def annual_ceded(self, recoveries_total: float, ground_up_total: float) -> float:
+        """One year's ceded loss: ``min(max(base - aggregate_attachment, 0),
+        aggregate_capacity)`` with ``base = ground_up_total`` for ``AGGREGATE_STOP_LOSS``
+        (occurrence terms ignored) and ``recoveries_total`` (sum of
+        :meth:`loss_to_layer_fn`) for every other type."""
+    def reinstatement_premium_factor(self, annual_ceded: float) -> float:
+        """Pro rata as to amount: ``sum_{j=1..k} rate_j * min(max(C - (j-1) L, 0), L) / L``
+        with ``rate_j = reinstatement_cost[j]`` (missing -> 0), ``L = occurrence_limit``,
+        ``C = annual_ceded``. ``0`` outside the XoL family or when ``L <= 0``."""
     @classmethod
     def field_names(cls) -> list[str]: ...
     def to_dict(self) -> dict[str, Any]: ...
@@ -447,6 +464,78 @@ class Trending:
     def from_dict(cls, d: dict[str, Any]) -> Self: ...
     def __reduce__(self) -> tuple[Any, ...]: ...
 
+class GroundUpLosses:
+    """Simulated ground-up losses in CSR layout: year ``i`` owns
+    ``losses[year_offsets[i]:year_offsets[i + 1]]``. Immutable, picklable, comparable
+    with ``==``. ``GroundUpLosses()`` has no years."""
+
+    def __init__(
+        self, year_offsets: Optional[Sequence[int]] = None, losses: Optional[Sequence[float]] = None
+    ) -> None:
+        """Raises ``ValueError`` unless offsets start at 0, never decrease and end at
+        ``len(losses)``."""
+    @property
+    def n_years(self) -> int: ...
+    @property
+    def n_losses(self) -> int: ...
+    @property
+    def year_offsets(self) -> list[int]:
+        """Copy of the ``n_years + 1`` offsets."""
+    @property
+    def losses(self) -> list[float]:
+        """Copy of every ground-up loss, year after year."""
+    def year(self, index: int) -> list[float]:
+        """Losses of year ``index`` (negative counts from the end); ``IndexError`` if out of range."""
+    def annual_totals(self) -> list[float]:
+        """Annual ground-up sum per year."""
+    @staticmethod
+    def concat(parts: Sequence[GroundUpLosses]) -> GroundUpLosses:
+        """The years of ``parts``, in order."""
+    def to_dict(self) -> dict[str, Any]:
+        """``{"n_years", "year_offsets", "losses"}`` (JSON-able)."""
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Self: ...
+    def __len__(self) -> int: ...
+    def __reduce__(self) -> tuple[Any, ...]: ...
+
+def simulate_ground_up(
+    freq: str,
+    freq_params: dict[str, float],
+    sev: str,
+    sev_params: dict[str, float],
+    n_years: int,
+    seed: Optional[int] = None,
+    chunk_size: Optional[int] = None,
+) -> GroundUpLosses:
+    """Simulate ``n_years`` years of ground-up losses (claim count, then severities).
+
+    ``chunk_size=None``: one PCG64 stream seeded from ``seed`` -- the stream
+    :func:`simulate_ceded_losses` uses. ``chunk_size=c``: chunk ``k`` of ``c`` years uses
+    its own stream seeded with ``splitmix64(seed ^ k)``, so ``GroundUpLosses.concat`` of
+    :func:`simulate_ground_up_chunk` for ``k = 0..m-1`` equals
+    ``simulate_ground_up(.., m * c, seed, c)`` exactly and shorter runs are prefixes of
+    longer ones. Negative seeds wrap to u64; ``None`` uses OS entropy. ``ValueError`` for
+    ``chunk_size=0`` or invalid parameters. Releases the GIL."""
+
+def simulate_ground_up_chunk(
+    freq: str,
+    freq_params: dict[str, float],
+    sev: str,
+    sev_params: dict[str, float],
+    seed: int,
+    chunk_index: int,
+    chunk_size: int,
+) -> GroundUpLosses:
+    """Chunk ``chunk_index`` (``chunk_size`` years) of the chunked run seeded with ``seed``."""
+
+def apply_layers(
+    ground_up: GroundUpLosses, layers: Sequence[RILayer]
+) -> dict[int, dict[str, list[float]]]:
+    """Per layer (keyed by layer_id): ``{"ceded": [...], "reinstatement_premium_factor":
+    [...]}``, one entry per year. Each year: per-occurrence recoveries
+    (:meth:`RILayer.loss_to_layer_fn`) summed, then :meth:`RILayer.annual_ceded` and
+    :meth:`RILayer.reinstatement_premium_factor`. Releases the GIL."""
+
 def simulate_ceded_losses(
     freq: str,
     freq_params: dict[str, float],
@@ -456,7 +545,9 @@ def simulate_ceded_losses(
     n_simulations: int,
     seed: Optional[int] = None,
 ) -> dict[int, list[float]]:
-    """Simulated yearly aggregate ceded loss per layer (keyed by layer_id).
+    """Simulated annual ceded loss per layer (keyed by layer_id): the ``"ceded"`` lists of
+    ``apply_layers(simulate_ground_up(.., n_simulations, seed), layers)``, streamed a year at
+    a time. For default annual terms these are the per-occurrence sums of before.
 
     ``freq`` is ``"POISSON"`` or ``"NEGATIVE_BINOMIAL"``; ``sev`` is ``"LOGNORMAL"`` or
     ``"PARETO"``. PCG64 seeded from ``seed`` (negative seeds wrap to u64); ``None`` uses OS

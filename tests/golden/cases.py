@@ -91,7 +91,11 @@ def make_layers() -> list[RILayer]:
 
     return [
         layer(1, "XoL 1m xs 1m", ContractType.EXCESS_OF_LOSS, 1e6, 1e6),
-        layer(2, "QS 50%", ContractType.QUOTA_SHARE, 0.0, 0.0, cession=0.5),
+        # cession=1.0: the frozen baseline predates spec section 4.2, under which QUOTA_SHARE
+        # cedes cession * gross. Before it, a QS layer ceded the whole gross loss whatever
+        # its cession -- today's cession=1.0. The name stays: it is a key in expected.json.
+        # tests/test_engine_terms.py checks cession=0.5 gives exactly half these numbers.
+        layer(2, "QS 50%", ContractType.QUOTA_SHARE, 0.0, 0.0, cession=1.0),
         layer(3, "Franchise 500k/2m", ContractType.FRANCHISE_DEDUCTIBLE, 5e5, 2e6),
         layer(
             4,
