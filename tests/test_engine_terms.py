@@ -202,6 +202,9 @@ class TestAnnualTermsBindings(unittest.TestCase):
         self.assertEqual(layer(k=-1).aggregate_capacity, math.inf)
         zero_limit = layer(limit=0.0, k=2, rates={1: 1.0})
         self.assertEqual(zero_limit.reinstatement_premium_factor(5.0), 0.0)
+        # k = 10^9 but rates only for j = 1, 2: C = 250 -> f = 1.0 + 0.5 + 0 = 1.5, no blow-up.
+        many = layer(attachment=0.0, k=10**9, rates={1: 1.0, 2: 0.5})
+        self.assertAlmostEqual(many.reinstatement_premium_factor(250.0), 1.5)
 
 
 def _sim_assumptions(**kw):

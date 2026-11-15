@@ -139,7 +139,8 @@ pub struct LayerTerms {
     /// `> 0` caps the annual ceded loss; `0` means "no explicit aggregate limit".
     pub aggregate_limit: f64,
     pub number_of_reinstatements: u32,
-    /// `rate_j` at index `j - 1` for `j = 1..=number_of_reinstatements` (missing j -> 0).
+    /// `rate_j` at index `j - 1` for `j = 1..=min(number_of_reinstatements, largest key)`;
+    /// a missing `j`, or one past the end, has rate 0.
     pub reinstatement_rates: Vec<f64>,
 }
 
@@ -162,12 +163,19 @@ impl LayerTerms {
                 .find(|(key, _)| *key == j)
                 .map_or(0.0, |(_, r)| *r)
         };
+        // Rates past the largest key are all 0 (free), so they are not stored: a huge
+        // `number_of_reinstatements` costs no memory.
+        let largest_key = reinstatement_cost
+            .iter()
+            .map(|(j, _)| *j)
+            .max()
+            .unwrap_or(0);
         LayerTerms {
             occurrence,
             aggregate_attachment,
             aggregate_limit,
             number_of_reinstatements: k,
-            reinstatement_rates: (1..=k as i64).map(rate).collect(),
+            reinstatement_rates: (1..=largest_key.min(k as i64)).map(rate).collect(),
         }
     }
 
@@ -561,6 +569,22 @@ mod tests {
         );
         assert_eq!(neg.number_of_reinstatements, 0);
         assert_eq!(neg.capacity(), f64::INFINITY);
+    }
+
+    #[test]
+    fn huge_reinstatement_count_stores_only_keyed_rates() {
+        // k = 10^9 with rates for j = 1, 2 only: capacity 100 * (1 + 10^9); C = 250 ->
+        // f = 1.0 * 100/100 + 0.5 * 100/100 + 0 (j = 3 is free) = 1.5.
+        let t = LayerTerms::new(
+            spec(ContractType::ExcessOfLoss, 0.0, 100.0),
+            0.0,
+            0.0,
+            1_000_000_000,
+            &[(1, 1.0), (2, 0.5), (0, 9.0), (-4, 9.0)],
+        );
+        assert_eq!(t.reinstatement_rates, vec![1.0, 0.5]);
+        assert_eq!(t.capacity(), 100.0 * (1.0 + 1e9));
+        assert!(close(t.reinstatement_premium_factor(250.0), 1.5));
     }
 
     #[test]
