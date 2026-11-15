@@ -244,9 +244,13 @@ class ProjectSession:
             raise EditRejected(f"cells of {entity!r} are not edited by row")
         if frame is None:
             raise EditRejected(f"no {entity} loaded")
-        apply = apply_claims_edit if entity == "claims" else apply_exposures_edit
-        current = self.state.claims if entity == "claims" else self.state.exposures
-        new_frame, rebuilt, rec = apply(frame, row, column, value, current)
+        rebuilt: Any
+        if entity == "claims":
+            new_frame, rebuilt, rec = apply_claims_edit(frame, row, column, value,
+                                                        self.state.claims)
+        else:
+            new_frame, rebuilt, rec = apply_exposures_edit(frame, row, column, value,
+                                                           self.state.exposures)
         if rec is None:
             return None
         draft = Event(
