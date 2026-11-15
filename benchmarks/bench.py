@@ -51,6 +51,29 @@ def simulation_10k() -> None:
     ).run()
 
 
+def _simulation_10k() -> Simulation:
+    sim = Simulation(
+        frequency_fit=FitResult(FrequencyDistribution.POISSON, FREQ[1], 0.0, 0.0),
+        severity_fit=FitResult(SeverityDistribution.LOGNORMAL, SEV[1], 0.0, 0.0),
+        ri_contract=make_contract(),
+        assumptions=ModellingAssumptions(cost_of_capital=0.1, required_rate_of_return=0.1),
+        n_simulations=10_000,
+        random_seed=42,
+    )
+    sim.run()
+    return sim
+
+
+SIMULATION_10K = _simulation_10k()
+
+
+def reprice_output_10k() -> None:
+    """Re-price on cached ground-up losses and compute every statistic (fresh caches)."""
+    Simulation.from_ground_up(
+        SIMULATION_10K.ground_up, SIMULATION_10K.ri_contract, SIMULATION_10K.assumptions
+    ).output()
+
+
 GROUND_UP_10K = _core.simulate_ground_up(*FREQ, *SEV, 10_000, 42)
 LAYERS = make_contract().layers
 
@@ -73,6 +96,10 @@ def main() -> None:
     rows = [
         ("demo claims -> Triangle.from_claims -> run_pricing", median_seconds(pricing_pipeline)),
         ("Simulation.run(), 10k sims, 4 layers", median_seconds(simulation_10k)),
+        (
+            "Simulation.from_ground_up(..).output(), 10k sims, 4 layers",
+            median_seconds(reprice_output_10k),
+        ),
         ("simulate_ground_up, 10k sims", median_seconds(ground_up_10k)),
         ("apply_layers on cached ground-up, 10k sims, 4 layers", median_seconds(apply_layers_10k)),
         (

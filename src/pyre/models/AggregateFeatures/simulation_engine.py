@@ -87,6 +87,7 @@ class Simulation:
         self._ground_up: Optional[GroundUpLosses] = None
         self._ceded_losses: Dict[int, List[float]] = {}
         self._reinstatement_factors: Dict[int, List[float]] = {}
+        self._mean_cache: Dict[int, float] = {}
 
     @classmethod
     def from_ground_up(
@@ -176,6 +177,7 @@ class Simulation:
         self._reinstatement_factors = {
             lid: r["reinstatement_premium_factor"] for lid, r in applied.items()
         }
+        self._mean_cache = {}
 
     def _require_ground_up(self) -> GroundUpLosses:
         if self._ground_up is None:
@@ -212,12 +214,19 @@ class Simulation:
             for layer_id, factors in self._reinstatement_factors.items()
         }
 
+    def _mean_loss(self, layer_id: int) -> float:
+        """``statistics.mean`` of one layer's ceded losses, computed once per run (it is
+        exact, hence slow, and every premium component needs it)."""
+        mean = self._mean_cache.get(layer_id)
+        if mean is None:
+            mean = statistics.mean(self._ceded_losses[layer_id])
+            self._mean_cache[layer_id] = mean
+        return mean
+
     def loss_cost(self) -> Dict[int, float]:
         """Mean simulated aggregate ceded loss per layer, across all
         simulated years."""
-        return {
-            layer_id: statistics.mean(losses) for layer_id, losses in self._ceded_losses.items()
-        }
+        return {layer_id: self._mean_loss(layer_id) for layer_id in self._ceded_losses}
 
     def required_capital(self) -> Dict[int, float]:
         """Risk-adjusted capital required per layer, computed as the
@@ -244,13 +253,15 @@ class Simulation:
         TVaR is the mean of all simulated ceded losses at or above that
         VaR (expected shortfall / conditional tail expectation).
         """
-        result: Dict[int, float] = {}
-        for layer_id, losses in self._ceded_losses.items():
-            tail = tail_measure(
-                losses, self.assumptions.capital_confidence_level, self.assumptions.use_tvar
-            )
-            result[layer_id] = max(tail - statistics.mean(losses), 0.0)
-        return result
+        return {layer_id: self._capital(layer_id) for layer_id in self._ceded_losses}
+
+    def _capital(self, layer_id: int) -> float:
+        tail = tail_measure(
+            self._ceded_losses[layer_id],
+            self.assumptions.capital_confidence_level,
+            self.assumptions.use_tvar,
+        )
+        return max(tail - self._mean_loss(layer_id), 0.0)
 
     def investment_return(self) -> Dict[int, float]:
         """Investment income earned by holding the expected loss cost for
@@ -261,10 +272,14 @@ class Simulation:
         SURPLUS_SHARE elsewhere in this repo.
         """
         loss_cost = self.loss_cost()
-        factor = (
+        factor = self._investment_factor()
+        return {layer_id: lc * factor for layer_id, lc in loss_cost.items()}
+
+    def _investment_factor(self) -> float:
+        factor: float = (
             1 + self.assumptions.investment_yield
         ) ** self.assumptions.mean_payment_duration_years - 1
-        return {layer_id: lc * factor for layer_id, lc in loss_cost.items()}
+        return factor
 
     def cashflows(self) -> Dict[int, Dict[str, float]]:
         """Purely informational/documentary summary of the premium inflow
@@ -310,17 +325,18 @@ class Simulation:
         real aggregate/annual retro program would sit over a primary
         treaty's ceded result.
         """
-        result = {layer_id: 0.0 for layer_id in self._ceded_losses}
+        return {layer_id: self._retro_benefit(layer_id) for layer_id in self._ceded_losses}
+
+    def _retro_benefit(self, layer_id: int) -> float:
         if self.retrocession_contract is None:
-            return result
+            return 0.0
         retro_layers_by_id = {layer.layer_id: layer for layer in self.retrocession_contract.layers}
-        for layer_id, yearly_ceded in self._ceded_losses.items():
-            retro_layer = retro_layers_by_id.get(layer_id)
-            if retro_layer is None:
-                continue
-            recoveries = retro_layer.loss_to_layer_many(yearly_ceded)
-            result[layer_id] = statistics.mean(recoveries)
-        return result
+        retro_layer = retro_layers_by_id.get(layer_id)
+        if retro_layer is None:
+            return 0.0
+        recoveries = retro_layer.loss_to_layer_many(self._ceded_losses[layer_id])
+        benefit: float = statistics.mean(recoveries)
+        return benefit
 
     def retrocession_cost(self) -> Dict[int, float]:
         """Simplified expected cost of the retrocession program: a
@@ -357,11 +373,13 @@ class Simulation:
         *Basics of Reinsurance Pricing*, CAS Study Note, covers the
         reinstatement-premium convention.
         """
-        loss_cost = self.loss_cost()[layer_id]
-        capital_charge = self.assumptions.cost_of_capital * self.required_capital()[layer_id]
-        investment_credit = self.investment_return()[layer_id]
-        net_retro = self.retrocession_cost()[layer_id] - self.retrocession_benefits()[layer_id]
-        profit_comm = self.profit_commission()[layer_id]
+        # Only this layer's components (each identical to the public per-layer methods).
+        loss_cost = self._mean_loss(layer_id)
+        capital_charge = self.assumptions.cost_of_capital * self._capital(layer_id)
+        investment_credit = loss_cost * self._investment_factor()
+        benefit = self._retro_benefit(layer_id)
+        net_retro = self.assumptions.retrocession_premium_loading * benefit - benefit
+        profit_comm = self.assumptions.profit_commission_rate * loss_cost
 
         numerator = loss_cost + capital_charge - investment_credit + net_retro + profit_comm
         expense_ratio = (
@@ -381,13 +399,12 @@ class Simulation:
     def output(self) -> SimulationResults:
         """Snapshot all per-layer and programme-level output into a
         :class:`SimulationResults` dataclass."""
+        premiums = {lid: self.required_premium_layer(lid) for lid in self._ceded_losses}
         return SimulationResults(
             loss_cost=self.loss_cost(),
             required_capital=self.required_capital(),
-            required_premium_layer={
-                lid: self.required_premium_layer(lid) for lid in self._ceded_losses
-            },
-            required_premium_programme=self.required_premium_programme(),
+            required_premium_layer=premiums,
+            required_premium_programme=sum(premiums.values()),
             investment_return=self.investment_return(),
             retrocession_benefits=self.retrocession_benefits(),
             retrocession_cost=self.retrocession_cost(),
