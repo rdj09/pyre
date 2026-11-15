@@ -4,7 +4,7 @@
 import numpy as np
 from scipy import optimize
 import matplotlib.pyplot as plt
-from typing import List, Dict, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 from .exposure_curve_functions import (
     ExposureCurveType,
     riebesell_curve,
@@ -24,7 +24,9 @@ class ExposureCurveFitter:
     by Jan Hrevuš and Luboš Marek
     """
 
-    def __init__(self, positions: List[float], values: List[float], base_value: float = 1.0):
+    def __init__(
+        self, positions: Sequence[float], values: Sequence[float], base_value: float = 1.0
+    ):
         """
         Initialize the exposure curve fitter with observed positions and values.
 
@@ -199,14 +201,14 @@ class ExposureCurveFitter:
 
         return c_value, r_squared
 
-    def fit_all_curves(self) -> Dict[str, Tuple]:
+    def fit_all_curves(self) -> Dict[str, Tuple[Any, ...]]:
         """
         Fit all supported curve types and return the results.
 
         Returns:
             Dictionary mapping curve types to their fitted parameters and R-squared values
         """
-        results = {}
+        results: Dict[str, Tuple[Any, ...]] = {}
 
         try:
             results["RIEBESELL"] = self.fit_riebesell()
@@ -356,7 +358,7 @@ def select_best_curve(
             best_curve = curve_type
             best_params = params
 
-    if best_curve is None:
+    if best_curve is None or best_params is None:
         raise ValueError("No curves could be fitted successfully")
 
     # Convert the curve type string to enum

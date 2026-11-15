@@ -101,6 +101,26 @@ print(f"Loss ratio: {loss_ratio:.1%}")  # 16.7%
 This mirrors `tests/test_app_service.py::TestRunPricing`, which asserts
 these exact figures end-to-end.
 
+`aggregate_subject_contract_claims` holds per-occurrence ceded amounts only.
+`summarize_by_layer_year(data)` (the by-layer-year table of the workbench and the Excel
+export) then applies each layer's **annual terms** to `ceded_paid` and `ceded_incurred`
+for each (layer, modelling year): aggregate deductible, aggregate limit or reinstatement
+capacity, and for `AGGREGATE_STOP_LOSS` the year's ground-up total
+(`data.aggregate_ground_up_claims`). The formulas are in
+[Treaty: annual terms](treaty.md#annual-terms-aggregate-deductible-aggregate-limit-reinstatements-stop-loss);
+default terms leave the sums unchanged. `BurnCostModel` still works from the
+per-occurrence aggregates.
+
+!!! note "Cached derived values"
+    `trended_claims`, `trended_exposures`, `subject_contract_claims`,
+    `aggregate_subject_contract_claims`, `aggregate_ground_up_claims` and
+    `aggregate_exposures` are computed once and cached — treat them as read-only.
+    Assigning `claims`, `exposures` or `ri_contract`, or calling
+    `update_trend_factors`, drops the values that depend on it, and an in-place edit of
+    a layer's occurrence terms is detected. After editing claims, exposures or the
+    `Trending` object in place, call `data.invalidate_cache()`. `BurnCostModel` reads
+    each aggregate once, so trending runs once per burn-cost call.
+
 !!! note "SURPLUS_SHARE layers"
     `loss_to_layer_fn` supports `SURPLUS_SHARE` layers — it raises
     `ValueError` (not `NotImplementedError`) if `RILayer.sum_insured` is not
@@ -344,11 +364,13 @@ DFA engine: it samples claim counts and severities from the fitted
 and `LOGNORMAL`/`PARETO` respectively — the same ones `SeverityFit`/
 `FrequencyFit` support, see
 [above](#severity-and-frequency-fitting)), applies each layer's
-`loss_to_layer_fn`, and computes `loss_cost`, `required_capital` (VaR or
+occurrence and annual terms, and computes `loss_cost`, `required_capital` (VaR or
 TVaR, per `ModellingAssumptions.use_tvar`), `investment_return`,
 `cashflows`, `profit_commission`, `retrocession_benefits`/
-`retrocession_cost`, and `required_premium_layer`/
-`required_premium_programme`. `AggregateFeatures.run()` currently only
+`retrocession_cost`, `reinstatement_premium_factor`, and `required_premium_layer`/
+`required_premium_programme`.
+
+`AggregateFeatures.run()` currently only
 drives experience-side fitting through `Simulation` — it accepts
 `exposure_data`/`selections` constructor arguments for interface
 completeness but does not yet blend them in via `Selections`' credibility
@@ -360,6 +382,59 @@ implement standard credibility formulas (limited fluctuation, Bühlmann,
 Bühlmann–Straub, greatest-accuracy, and Bayesian credibility) for blending
 experience and exposure rating indications — see the class docstrings and
 API reference below for exact signatures.
+
+### Simulation in two stages
+
+Sampling and layer application are separate, so a layer edit never re-samples:
+
+1. **Ground-up sampling** — `pyre._core.simulate_ground_up(freq, freq_params, sev,
+   sev_params, n_years, seed=None, chunk_size=None)` returns a `GroundUpLosses`
+   (`pyre.models.AggregateFeatures.GroundUpLosses`): an immutable, picklable CSR block
+   with `n_years`, `year_offsets` (`n_years + 1` offsets), `losses`, `year(i)`,
+   `annual_totals()`, `concat(parts)` and `to_dict`/`from_dict`.
+2. **Layer application** — `pyre._core.apply_layers(ground_up, layers)` returns
+   `{layer_id: {"ceded": [...], "reinstatement_premium_factor": [...]}}`, one entry per
+   year, using the [annual terms](treaty.md#annual-terms-aggregate-deductible-aggregate-limit-reinstatements-stop-loss).
+
+Seeding: `chunk_size=None` uses one PCG64 stream seeded with `seed` — the stream the
+one-shot `simulate_ceded_losses` has always used, so default-term results are
+unchanged. With `chunk_size=c`, chunk `k` (`c` years) uses its own stream seeded with
+`splitmix64(seed ^ k)`; `simulate_ground_up_chunk(freq, freq_params, sev, sev_params,
+seed, k, c)` computes one chunk, and concatenating chunks `0..m-1` equals
+`simulate_ground_up(.., m * c, seed, c)` exactly (shorter runs are prefixes of longer
+ones). That lets a background worker stream partial results that end at the one-shot
+answer.
+
+`Simulation.run()` does both stages and keeps the ground-up losses as
+`simulation.ground_up`. `Simulation.from_ground_up(ground_up, ri_contract, assumptions)`
+and `simulation.with_contract(new_contract)` run stage 2 only:
+
+```python
+from pyre.models.AggregateFeatures import Simulation
+
+sim = features.simulate(n_simulations=10_000, random_seed=42)  # fits, samples, applies
+cheaper = sim.with_contract(edited_contract)                   # same years, new layers
+print(cheaper.output().required_premium_layer)
+```
+
+`AggregateFeatures.fit_distributions()` returns the `(frequency_fit, severity_fit)`
+pair on its own; it depends only on the data, never on layer terms.
+
+### Required premium
+
+`required_premium_layer` is the deposit premium `P`. With `numerator` = loss cost +
+capital charge − investment credit + net retrocession cost + profit commission, and
+reinstatement premium `f × P` expected at `E[f] × P`, expected income net of expenses is
+`P (1 + E[f]) (1 − expense_ratio)`. Equating it to `numerator` gives the closed form
+
+`P = numerator / ((1 − expense_ratio) × (1 + E[f]))`
+
+where `expense_ratio = acquisition_cost_ratio + brokerage_cost_ratio` and `E[f]` is
+`Simulation.reinstatement_premium_factor()` (also in `SimulationResults`). Without paid
+reinstatements `E[f] = 0` and this is the familiar `numerator / (1 − expense_ratio)`.
+Capital stays on the ceded-loss distribution — reinstatement income is not netted
+against it, which is conservative. Clark (1996/2014), *Basics of Reinsurance Pricing*,
+covers the reinstatement and stop-loss conventions.
 
 ## API Reference
 

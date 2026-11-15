@@ -1,6 +1,6 @@
 from enum import Enum, auto
 from ... import _core
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Union
 
 
 class ExposureCurveType(Enum):
@@ -125,7 +125,9 @@ def mbbefd_curve(curve: Union[swissRe_c_values, float], curve_position: float) -
     return _core.mbbefd_curve_c(c_value, curve_position)
 
 
-def riebesell_curve(attachment: float, limit: float, z_value: float, base_limit: float):
+def riebesell_curve(
+    attachment: float, limit: Optional[float], z_value: float, base_limit: float
+) -> float:
     """Riebesell curve; ``limit=None`` evaluates at ``attachment`` alone."""
     return _core.riebesell_curve(attachment, limit, z_value, base_limit)
 

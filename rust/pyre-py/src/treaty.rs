@@ -4,7 +4,9 @@ use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyKeyError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
-use pyre_core::treaty::{self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec};
+use pyre_core::treaty::{
+    self, ClaimTriggerBasis, ContractType, IndexationClauseType, LayerSpec, LayerTerms,
+};
 
 use crate::convert::{core_err, enum_from_obj, name_to_enum, pyre_exc, IdStr};
 use crate::dataclass::{bool_result, dataclass_repr, dataclass_to_dict, kwargs_from_dict, reduce};
@@ -190,7 +192,19 @@ impl RILayer {
             attachment: self.occurrence_attachment,
             limit: self.occurrence_limit,
             sum_insured: self.sum_insured,
+            cession: self.cession,
         }
+    }
+
+    /// Occurrence plus annual terms (aggregate deductible/limit, reinstatements).
+    pub(crate) fn terms(&self) -> LayerTerms {
+        LayerTerms::new(
+            self.spec(),
+            self.aggregate_attachment,
+            self.aggregate_limit,
+            self.number_of_reinstatements,
+            &self.reinstatement_cost,
+        )
     }
 }
 
@@ -295,9 +309,29 @@ impl RILayer {
         self.cession * self.signed_line * self.full_subject_premium
     }
 
-    /// Loss to the layer for one gross amount (cession/inuring is the caller's job).
+    /// Per-occurrence loss to the layer for one gross amount (QUOTA_SHARE applies
+    /// `cession`; inuring is the caller's job).
     fn loss_to_layer_fn(&self, gross_amount: f64) -> PyResult<f64> {
         self.spec().loss(gross_amount).map_err(core_err)
+    }
+
+    /// Annual capacity: `aggregate_limit` if > 0, else `occurrence_limit * (1 + k)` for an
+    /// XoL-family layer with `k > 0` reinstatements, else `inf`.
+    #[getter]
+    fn aggregate_capacity(&self) -> f64 {
+        self.terms().capacity()
+    }
+
+    /// Annual ceded loss for one year: `min(max(base - aggregate_attachment, 0), capacity)`
+    /// where `base` is `ground_up_total` for AGGREGATE_STOP_LOSS, else `recoveries_total`.
+    fn annual_ceded(&self, recoveries_total: f64, ground_up_total: f64) -> f64 {
+        self.terms().annual_ceded(recoveries_total, ground_up_total)
+    }
+
+    /// Reinstatement premium factor for one year's annual ceded loss (pro rata as to
+    /// amount): reinstatement premium = factor * deposit premium.
+    fn reinstatement_premium_factor(&self, annual_ceded: f64) -> f64 {
+        self.terms().reinstatement_premium_factor(annual_ceded)
     }
 
     /// `loss_to_layer_fn` applied elementwise. The layer is borrowed only long enough to

@@ -7,6 +7,7 @@ pub mod convert;
 mod dataclass;
 mod exposures;
 mod kernels;
+mod simulation;
 mod subclass;
 mod treaty;
 mod trending;
@@ -20,6 +21,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     claims::register(m)?;
     exposures::register(m)?;
     kernels::register(m)?;
+    simulation::register(m)?;
     triangle::register(m)?;
     trending::register(m)?;
     Ok(())

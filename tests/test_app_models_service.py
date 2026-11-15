@@ -249,6 +249,29 @@ class TestAggregate(unittest.TestCase):
         settings["random_seed"] = 12
         self.assertNotEqual(run_model("aggregate", settings, data).headline, first.headline)
 
+    def test_reinstatement_premium_factor_is_reported(self):
+        settings = DEFAULT_SETTINGS["aggregate"]()
+        settings.update(n_simulations=400, random_seed=11)
+        data = _rich_model_data()
+        plain = run_model("aggregate", settings, data)
+        self.assertEqual(list(plain.frames["results"]["reinstatement_premium_factor"]), [0.0, 0.0])
+        self.assertEqual(plain.headline["reinstatement_premium_factor[XL 1]"], 0.0)
+
+        layer = data.ri_contract.layers[0]
+        layer.number_of_reinstatements = 2
+        layer.reinstatement_cost = {1: 1.0, 2: 0.5}
+        reinstated = run_model("aggregate", settings, data)
+        self.assertEqual(reinstated.notes[-1], plain.notes[-1])  # same fits, no failure
+        results = reinstated.frames["results"].set_index("layer_id")
+        factor = results.loc[1, "reinstatement_premium_factor"]
+        self.assertGreater(factor, 0.0)
+        self.assertLessEqual(factor, 1.5)  # at most 1.0 + 0.5
+        self.assertEqual(reinstated.headline["reinstatement_premium_factor[XL 1]"], factor)
+        self.assertEqual(results.loc[2, "reinstatement_premium_factor"], 0.0)
+        # Reinstatement income lowers the deposit premium: P = numerator / (1 + E[f]).
+        self.assertLess(results.loc[1, "required_premium"],
+                        plain.frames["results"].set_index("layer_id").loc[1, "required_premium"])
+
 
 if __name__ == "__main__":
     unittest.main()

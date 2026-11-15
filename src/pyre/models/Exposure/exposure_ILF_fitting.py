@@ -6,7 +6,7 @@ import numpy as np
 from scipy import optimize
 import pandas as pd
 import matplotlib.pyplot as plt
-from typing import List, Dict, Tuple, Callable
+from typing import Callable, Dict, List, Sequence, Tuple
 from .exposure_ILF_functions import pareto_ilf, power_ilf
 
 
@@ -18,7 +18,7 @@ class ILFFitter:
     including empirical fitting, curve fitting, and distribution fitting.
     """
 
-    def __init__(self, limits: List[float], ilfs: List[float], base_limit: float):
+    def __init__(self, limits: Sequence[float], ilfs: Sequence[float], base_limit: float):
         """
         Initialize the ILF fitter with observed limits and ILFs.
 
