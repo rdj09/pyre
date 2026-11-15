@@ -67,6 +67,7 @@ def _legacy_db(path: Path) -> dict[str, int]:
     # logged by the legacy workbench) -- saved with parent v1 and marked final.
     frame2, claims2, rec2 = apply_claims_edit(frame, 2, "status", "Closed")
     layers2, rec3 = apply_layer_edit(layers, 1, "occurrence_limit", 2_000_000.0)
+    assert rec2 is not None and rec3 is not None
     added = _layer(2, 500_000.0)
     rec4 = EditRecord("layers", "2", ADDED_FIELD, None, added.to_dict(), "t4", "bob")
     v2 = db.save_version(

@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from app.audit import (
     ADDED_FIELD,
@@ -36,6 +37,9 @@ from app.project.store import (
     sha256_text,
 )
 from pyre import RILayer
+
+log = logging.getLogger(__name__)
+Listener = Callable[[ReplayState, Sequence[Event]], None]
 
 
 class EditRejected(ValueError):  # noqa: N818 - reads as a verdict
@@ -60,6 +64,7 @@ class ProjectSession:
     def __init__(self, store: ProjectStore):
         self.store = store
         self._stamp: Optional[tuple[str, str]] = None
+        self._listeners: list[Listener] = []
         self.last_export_error: Optional[str] = None
         try:
             self.state: ReplayState = store.replay()
@@ -95,6 +100,29 @@ class ProjectSession:
     def refresh(self) -> None:
         """Re-read the log (e.g. after another process wrote to it)."""
         self.state = self.store.replay()
+        self._notify([])
+
+    def subscribe(self, listener: Listener) -> Callable[[], None]:
+        """Call ``listener(state, committed_events)`` after every committed change (and on
+        ``refresh``, with no events). Returns a function that unsubscribes it.
+
+        Listeners run after the commit and after ``self.state`` is updated; an exception in
+        one is logged, never raised (the change is already stored).
+        """
+        self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return unsubscribe
+
+    def _notify(self, committed: Sequence[Event]) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener(self.state, committed)
+            except Exception:  # pragma: no cover - defensive; logged for the developer
+                log.exception("project listener %r failed", listener)
 
     @contextlib.contextmanager
     def stamped(self, ts: Optional[str], user: Optional[str]) -> Iterator[None]:
@@ -163,14 +191,15 @@ class ProjectSession:
         try:
             stored, committed = self.store.commit(new_datasets, to_store)
         except ProjectError as exc:  # another writer got in first
-            self.refresh()
+            self.state = self.store.replay()
             raise EditRejected(f"the project changed elsewhere; try again ({exc})") from exc
         if [e.seq for e in committed] != [e.seq for e in trial_events] or [
             e.dataset_id for e in committed
         ] != [e.dataset_id for e in trial_events]:
-            self.refresh()
+            self.state = self.store.replay()
         else:
             self.state = trial
+        self._notify(committed)
         return committed
 
     # -- data --------------------------------------------------------------------------

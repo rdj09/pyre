@@ -212,6 +212,37 @@ class TestLayersContractSettings(_SessionCase):
         self.assertEqual(self.n_events(), before)
 
 
+class TestSubscriptionAndKeys(_SessionCase):
+    def test_listeners_see_each_committed_change_after_the_state_updates(self):
+        seen = []
+
+        def listener(state, events):
+            seen.append(([e.kind for e in events],
+                         float(state.claims_frame.at[0, "cumulative_paid"])))
+            self.assertIs(state, self.session.state)
+
+        unsubscribe = self.session.subscribe(listener)
+        self.session.set_cell("claims", 0, "cumulative_paid", 10.0)
+        self.session.undo()
+        self.assertIsNone(self.session.set_cell("claims", 0, "cumulative_paid", 50_000.0))
+        self.session.refresh()
+        unsubscribe()
+        unsubscribe()  # idempotent
+        self.session.redo()
+        self.assertEqual(seen, [(["set"], 10.0), (["undo"], 50_000.0), ([], 50_000.0)])
+
+    def test_input_keys_change_only_for_the_input_that_changed(self):
+        start = self.session.state.input_keys()
+        self.session.set_cell("exposures", 0, "exposure_value", 5.0)
+        after = self.session.state.input_keys()
+        self.assertEqual(after["claims"], start["claims"])
+        self.assertNotEqual(after["exposures"], start["exposures"])
+        self.session.update_settings("aggregate", {"random_seed": 3}, {"random_seed": 1})
+        self.assertIn("settings.aggregate", self.session.state.input_keys())
+        self.session.revert_all()
+        self.assertEqual(self.session.state.input_keys(), start)
+
+
 class TestVersionsAndNotes(_SessionCase):
     def test_save_version_writes_the_export_folder(self):
         self.session.set_contract(_contract())

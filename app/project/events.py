@@ -513,6 +513,25 @@ class ReplayState:
             )
         return records
 
+    def input_keys(self) -> dict[str, str]:
+        """A cheap identity per calculation input: ``claims``, ``exposures``, ``contract``,
+        ``layers`` and ``settings.<model>``. Equal keys mean equal content (the same active
+        original with the same active edits); a changed key means that input changed."""
+        keys: dict[str, str] = {}
+        for entity in DATA_ENTITIES:
+            ds = self.datasets.get(entity)
+            seqs = ",".join(str(e.seq) for e in self.active if e.entity == entity)
+            keys[entity] = f"{ds.sha256 if ds else '-'}+{seqs}"
+        models = sorted(
+            {e.record_key for e in self.active if e.entity == "settings" and e.record_key}
+        )
+        for model in models:
+            seqs = ",".join(
+                str(e.seq) for e in self.active if e.entity == "settings" and e.record_key == model
+            )
+            keys[f"settings.{model}"] = seqs
+        return keys
+
     def inputs_payload(self) -> dict[str, Any]:
         """Current inputs as a schema-1 snapshot payload (as ``app.db`` and exports use)."""
         return _snapshot_payload(self.claims, self.exposures, self.contract_metadata, self.layers)
@@ -629,8 +648,13 @@ def dataset_value(ds: Optional[Dataset], entity: str, record_key: str, field: st
     if ds is None:
         return None
     if entity in ("claims", "exposures"):
-        frame = ds.frame()
-        return None if frame is None else frame_cell_value(frame, entity, record_key, field)
+        cells = ds._memo.setdefault("cells", {})
+        if (record_key, field) not in cells:
+            frame = ds.frame()
+            cells[(record_key, field)] = (
+                None if frame is None else frame_cell_value(frame, entity, record_key, field)
+            )
+        return cells[(record_key, field)]
     if entity == "contract":
         return ds.payload.get(field)
     if entity == "layers":
