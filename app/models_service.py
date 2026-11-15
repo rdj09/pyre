@@ -610,6 +610,7 @@ def _run_aggregate(settings: dict[str, Any], data: ExperienceModelData) -> Model
                 "required_premium": out.required_premium_layer[lid],
                 "investment_return": out.investment_return.get(lid, 0.0),
                 "profit_commission": out.profit_commission.get(lid, 0.0),
+                "reinstatement_premium_factor": out.reinstatement_premium_factor.get(lid, 0.0),
             }
             for lid in sorted(out.loss_cost)
         ]
@@ -625,6 +626,9 @@ def _run_aggregate(settings: dict[str, Any], data: ExperienceModelData) -> Model
     for _, row in results.iterrows():
         headline[f"loss_cost[{row['layer_name']}]"] = float(row["loss_cost"])
         headline[f"required_premium[{row['layer_name']}]"] = float(row["required_premium"])
+        headline[f"reinstatement_premium_factor[{row['layer_name']}]"] = float(
+            row["reinstatement_premium_factor"]
+        )
     notes.append(
         f"Frequency: {simulation.frequency_fit.distribution.name}, severity: "
         f"{simulation.severity_fit.distribution.name} (lowest AIC); "
