@@ -77,7 +77,9 @@ def _handle_claims_edit(
     if state.project is not None:
         return _project_cell_edit(state, "claims", row, column, value)
     try:
-        new_frame, claims, record = apply_claims_edit(state.claims_frame, row, column, value)
+        new_frame, claims, record = apply_claims_edit(
+            state.claims_frame, row, column, value, state.claims
+        )
     except _REJECTED as exc:
         return f"Edit rejected: {exc}"
     if record is not None:
@@ -100,7 +102,7 @@ def _handle_exposures_edit(
         return _project_cell_edit(state, "exposures", row, column, value)
     try:
         new_frame, exposures, record = apply_exposures_edit(
-            state.exposures_frame, row, column, value
+            state.exposures_frame, row, column, value, state.exposures
         )
     except _REJECTED as exc:
         return f"Edit rejected: {exc}"

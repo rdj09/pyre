@@ -245,7 +245,8 @@ class ProjectSession:
         if frame is None:
             raise EditRejected(f"no {entity} loaded")
         apply = apply_claims_edit if entity == "claims" else apply_exposures_edit
-        new_frame, rebuilt, rec = apply(frame, row, column, value)
+        current = self.state.claims if entity == "claims" else self.state.exposures
+        new_frame, rebuilt, rec = apply(frame, row, column, value, current)
         if rec is None:
             return None
         draft = Event(

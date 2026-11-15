@@ -472,6 +472,33 @@ class TestPurity(_Base):
             exposures_to_frame(EXPOSURES)))
 
 
+class TestPartialRebuild(unittest.TestCase):
+    """audit.rebuild_records: rebuilding only the edited records equals a full rebuild."""
+
+    def test_claims_and_exposures_match_a_full_rebuild(self):
+        from app.audit import apply_claims_edit, apply_exposures_edit, rebuild_records
+        from app.service import claims_from_frame, exposures_from_frame
+
+        frame = claims_to_frame(CLAIMS)
+        for row, column, value in ((1, "cumulative_paid", 3.0), (0, "status", "Closed"),
+                                   (3, "loss_date", "2021-05-05")):
+            with self.subTest(column=column):
+                new_frame, fast, _ = apply_claims_edit(frame, row, column, value, CLAIMS)
+                self.assertEqual(fast.to_dict(), claims_from_frame(new_frame).to_dict())
+        exposures = exposures_to_frame(EXPOSURES)
+        new_frame, fast, _ = apply_exposures_edit(exposures, 1, "exposure_value", 9.0, EXPOSURES)
+        self.assertEqual(fast.to_dict(), exposures_from_frame(new_frame).to_dict())
+        # A base that does not line up with the frame falls back to a full rebuild.
+        rebuilt = rebuild_records("claims", frame, CLAIMS[:1], ["CLM001"])
+        self.assertEqual(rebuilt.to_dict(), CLAIMS.to_dict())
+
+    def test_invalid_edit_still_raises(self):
+        from app.audit import apply_claims_edit
+
+        with self.assertRaises(ValueError):
+            apply_claims_edit(claims_to_frame(CLAIMS), 0, "contract_limit", -1.0, CLAIMS)
+
+
 class TestViews(_Base):
     def test_cell_history_lists_every_value_including_undo(self):
         self.log.set("claims", ROW0, PAID, 1.0, dataset_id=1)

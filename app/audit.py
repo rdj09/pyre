@@ -303,6 +303,32 @@ def frame_cell_value(frame: pd.DataFrame, entity: str, record_key: str, column: 
     return _to_jsonable(raw)
 
 
+def _record_id(entity: str, record: Any) -> str:
+    meta = record.claims_meta_data if entity == "claims" else record.exposure_meta
+    return str(meta.claim_id if entity == "claims" else meta.exposure_id)
+
+
+def rebuild_records(entity: str, frame: pd.DataFrame, base: Any, ids: Any) -> Any:
+    """``claims_from_frame(frame)`` / ``exposures_from_frame(frame)``, rebuilding only ``ids``.
+
+    ``base`` must be the collection built from ``frame`` before the records in ``ids`` were
+    edited (same records, same order): every other record is reused as is, so the result
+    equals a full rebuild at a fraction of its cost. Falls back to a full rebuild when
+    ``base`` does not line up with ``frame``. Raises what the rebuild raises.
+    """
+    id_column = "claim_id" if entity == "claims" else "exposure_id"
+    rebuild = claims_from_frame if entity == "claims" else exposures_from_frame
+    if base is None:
+        return rebuild(frame)
+    items = list(base)
+    frame_ids = frame[id_column].astype(str)
+    if [_record_id(entity, x) for x in items] != list(pd.unique(frame_ids)):
+        return rebuild(frame)
+    wanted = {str(i) for i in ids}
+    fresh = {_record_id(entity, x): x for x in rebuild(frame[frame_ids.isin(wanted)])}
+    return type(base)([fresh.get(_record_id(entity, x), x) for x in items])
+
+
 def _apply_frame_edit(
     frame: pd.DataFrame,
     row: int,
@@ -314,6 +340,7 @@ def _apply_frame_edit(
     key_of: Callable[[pd.DataFrame, Any], str],
     group_column: Optional[str],
     rebuild: Callable[[pd.DataFrame], Any],
+    current: Any = None,
 ) -> tuple[pd.DataFrame, Any, Optional[EditRecord]]:
     if column not in editable:
         raise KeyError(column)
@@ -334,7 +361,11 @@ def _apply_frame_edit(
         targets = [label]
     _write_cells(new_frame, targets, column, coerced)
 
-    rebuilt = rebuild(new_frame)  # raises on an invalid value; the input frame is untouched
+    if current is not None:  # only the edited record is rebuilt (same result, much faster)
+        record_id = str(new_frame.at[label, group_column or "exposure_id"])
+        rebuilt = rebuild_records(entity, new_frame, current, [record_id])
+    else:
+        rebuilt = rebuild(new_frame)  # raises on an invalid value; the input frame is untouched
     record = EditRecord(
         entity=entity,
         record_key=key_of(frame, label),
@@ -348,14 +379,15 @@ def _apply_frame_edit(
 
 
 def apply_claims_edit(
-    frame: pd.DataFrame, row: int, column: str, new_value: Any
+    frame: pd.DataFrame, row: int, column: str, new_value: Any, current: Optional[Claims] = None
 ) -> tuple[pd.DataFrame, Claims, Optional[EditRecord]]:
     """Edit one cell of the claims frame (positional ``row``).
 
     Claim-level columns are written to every row of that claim; ``cumulative_*`` only to the
     edited development row. Returns ``(new_frame, rebuilt_claims, record)``; ``record`` is
     ``None`` for a no-op. Raises ``KeyError`` for non-editable columns and ``ValueError`` /
-    ``TypeError`` for invalid values (the input frame is never modified).
+    ``TypeError`` for invalid values (the input frame is never modified). Pass the claims
+    built from ``frame`` as ``current`` to rebuild only the edited claim.
     """
     return _apply_frame_edit(
         frame,
@@ -367,11 +399,16 @@ def apply_claims_edit(
         key_of=lambda f, i: f"{f.at[i, 'claim_id']}|{int(f.at[i, 'development_month'])}",
         group_column="claim_id",
         rebuild=claims_from_frame,
+        current=current,
     )
 
 
 def apply_exposures_edit(
-    frame: pd.DataFrame, row: int, column: str, new_value: Any
+    frame: pd.DataFrame,
+    row: int,
+    column: str,
+    new_value: Any,
+    current: Optional[Exposures] = None,
 ) -> tuple[pd.DataFrame, Exposures, Optional[EditRecord]]:
     """Edit one cell of the exposures frame; same contract as ``apply_claims_edit``."""
     return _apply_frame_edit(
@@ -384,6 +421,7 @@ def apply_exposures_edit(
         key_of=lambda f, i: str(f.at[i, "exposure_id"]),
         group_column=None,
         rebuild=exposures_from_frame,
+        current=current,
     )
 
 

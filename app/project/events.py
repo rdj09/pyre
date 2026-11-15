@@ -41,11 +41,11 @@ from app.audit import (
     EditRecord,
     apply_layer_edit,
     frame_cell_value,
+    rebuild_records,
     set_frame_value,
     to_jsonable,
 )
 from app.frames import claims_to_frame, exposures_to_frame
-from app.service import claims_from_frame, exposures_from_frame
 from pyre import Claims, Exposures, RIContractMetadata, RILayer
 
 DATA_ENTITIES: tuple[str, ...] = ("claims", "exposures", "contract", "layers")
@@ -377,11 +377,11 @@ def _frame_entity(
         return hit[1], hit[0], original
     prefix = cache.get((entity, ds.id, seqs[:-1])) if cache is not None and len(seqs) > 1 else None
     if prefix is not None:
-        frame, todo = prefix[0].copy(deep=True), edits[-1:]
+        frame, todo, base_obj = prefix[0].copy(deep=True), edits[-1:], prefix[1]
     else:
         base = ds.frame()
         assert base is not None
-        frame, todo = base.copy(deep=True), edits
+        frame, todo, base_obj = base.copy(deep=True), edits, original
     for e in todo:
         if e.kind != "set" or e.record_key is None or e.field is None:
             raise ReplayError(f"event #{e.seq} ({e.kind}) cannot edit {entity}")
@@ -391,9 +391,12 @@ def _frame_entity(
             raise ReplayError(
                 f"edit #{e.seq} ({entity} {e.record_key} {e.field}) no longer applies: {exc}"
             ) from exc
-    rebuild = claims_from_frame if entity == "claims" else exposures_from_frame
-    try:
-        current = rebuild(frame)
+    touched = [
+        (e.record_key or "").rsplit("|", 1)[0] if entity == "claims" else e.record_key
+        for e in todo
+    ]
+    try:  # only the edited claims/exposures are rebuilt; the rest are reused
+        current = rebuild_records(entity, frame, base_obj, touched)
     except Exception as exc:
         raise ReplayError(f"the {entity} edits give invalid data: {exc}") from exc
     if cache is not None:
