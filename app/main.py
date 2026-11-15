@@ -184,6 +184,8 @@ def build_app() -> pn.template.BootstrapTemplate:
     state = WorkbenchState()
     init_db(DB_PATH)
     message = open_startup_project(state)  # the most recently used project, if any
+    if pn.state.curdoc is not None:  # closing the browser tab releases the project
+        pn.state.on_session_destroyed(lambda _context: state.close_project())
     return branded_template(build_workbench(state, startup_message=message))
 
 

@@ -142,8 +142,9 @@ documented in [Project file format](project_format.md). With a project open:
 - `python -m app.project export <project> <folder>` writes the whole project as plain
   JSON files and `python -m app.project import <folder> <new project>` rebuilds it exactly.
 
-Without a project the workbench works as before: edits live in memory and versions go to
-the legacy `data/workbench.db` (Compare and the saved-charts tools below still use it).
+**Compare** diffs two versions of the open project. Without a project the workbench works
+as before: edits live in memory and versions go to the legacy `data/workbench.db` (the
+saved-charts tools below — Refresh from database, Recompute — work on legacy versions only).
 
 ## Notes & saved charts
 
