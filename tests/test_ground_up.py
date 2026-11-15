@@ -89,7 +89,8 @@ class TestGroundUpLosses(unittest.TestCase):
         self.assertEqual(GroundUpLosses(), GroundUpLosses([0], []))
 
     def test_invalid_layout_raises_value_error(self):
-        for offsets, losses in [([], []), ([1, 1], [1.0]), ([0, 2, 1], [1.0]), ([0, 1], [1.0, 2.0])]:
+        bad = [([], []), ([1, 1], [1.0]), ([0, 2, 1], [1.0]), ([0, 1], [1.0, 2.0])]
+        for offsets, losses in bad:
             with self.subTest(offsets=offsets):
                 with self.assertRaises(ValueError):
                     GroundUpLosses(offsets, losses)
@@ -195,7 +196,8 @@ class TestSimulationFromGroundUp(unittest.TestCase):
         layers = default_layers()
         sim = self._sim(layers)
         self.assertEqual(sim.ground_up, ground_up(2_000, 11))
-        self.assertEqual(sim.ceded_losses, _core.simulate_ceded_losses(*FREQ, *SEV, layers, 2_000, 11))
+        legacy = _core.simulate_ceded_losses(*FREQ, *SEV, layers, 2_000, 11)
+        self.assertEqual(sim.ceded_losses, legacy)
         self.assertEqual(sim.reinstatement_premium_factor(), {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0})
 
     def test_from_ground_up_equals_run_and_with_contract_reuses_sampling(self):

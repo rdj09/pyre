@@ -69,9 +69,9 @@ def apply(lay, *per_year):
 
 
 class TestAnnualTermsBindings(unittest.TestCase):
-    def assertListClose(self, actual, expected):
+    def assert_list_close(self, actual, expected):
         self.assertEqual(len(actual), len(expected))
-        for a, e in zip(actual, expected):
+        for a, e in zip(actual, expected, strict=True):
             self.assertTrue(math.isclose(a, e, rel_tol=1e-12, abs_tol=1e-12), (actual, expected))
 
     def test_xol_with_aggregate_deductible_and_limit(self):
@@ -98,7 +98,7 @@ class TestAnnualTermsBindings(unittest.TestCase):
             [500.0, 500.0, 500.0],  # R = 300 -> C = 200; f = 1.0 * min(200, 100)/100 = 1.0
         )
         self.assertEqual(ceded, [100.0, 70.0, 200.0])
-        self.assertListClose(f, [1.0, 0.7, 1.0])
+        self.assert_list_close(f, [1.0, 0.7, 1.0])
 
     def test_one_reinstatement_at_50_percent(self):
         lay = layer(k=1, rates={1: 0.5})
@@ -108,7 +108,7 @@ class TestAnnualTermsBindings(unittest.TestCase):
             [200.0, 200.0, 200.0],  # R = 300 -> C = 200; f = 0.5 * 100/100 = 0.5
         )
         self.assertEqual(ceded, [70.0, 200.0])
-        self.assertListClose(f, [0.35, 0.5])
+        self.assert_list_close(f, [0.35, 0.5])
 
     def test_two_reinstatements_at_100_and_50_percent(self):
         lay = layer(k=2, rates={1: 1.0, 2: 0.5})  # capacity 100 * 3 = 300
@@ -121,7 +121,7 @@ class TestAnnualTermsBindings(unittest.TestCase):
             [90.0],                        # C = 40; f = 1.0 * 40/100 = 0.4
         )
         self.assertEqual(ceded, [180.0, 300.0, 40.0])
-        self.assertListClose(f, [1.4, 1.5, 0.4])
+        self.assert_list_close(f, [1.4, 1.5, 0.4])
         # Missing j -> free reinstatement: {1: 0.5}, k = 2, C = 180 -> f = 0.5 * 1 + 0 = 0.5.
         self.assertAlmostEqual(layer(k=2, rates={1: 0.5}).reinstatement_premium_factor(180.0), 0.5)
 
@@ -138,7 +138,7 @@ class TestAnnualTermsBindings(unittest.TestCase):
         self.assertEqual(lay.aggregate_capacity, 150.0)
         ceded, f = apply(lay, [100.0, 100.0, 50.0])
         self.assertEqual(ceded, [150.0])
-        self.assertListClose(f, [1.5])
+        self.assert_list_close(f, [1.5])
 
     def test_stop_loss_on_the_annual_ground_up_sum(self):
         # Stop loss 500 xs 1,000 annual; occurrence terms (10 xs 20) are ignored.
@@ -162,7 +162,7 @@ class TestAnnualTermsBindings(unittest.TestCase):
         qs = layer(ContractType.QUOTA_SHARE, 0.0, 0.0, cession=0.4)
         self.assertEqual(qs.loss_to_layer_fn(250.0), 100.0)  # 0.4 * 250
         ceded, f = apply(qs, [100.0, 250.0])  # 40 + 100 = 140
-        self.assertListClose(ceded, [140.0])
+        self.assert_list_close(ceded, [140.0])
         # AL 120 caps it; reinstatements are ignored on a proportional layer.
         capped = layer(ContractType.QUOTA_SHARE, 0.0, 0.0, cession=0.4, al=120.0, k=2,
                        rates={1: 1.0})
@@ -182,13 +182,13 @@ class TestAnnualTermsBindings(unittest.TestCase):
             [250.0],                # C = 250; f = 0.5 * 250/300 = 0.41666...
         )
         self.assertEqual(ceded, [550.0, 250.0])
-        self.assertListClose(f, [0.5, 0.5 * 250.0 / 300.0])
+        self.assert_list_close(f, [0.5, 0.5 * 250.0 / 300.0])
 
     def test_surplus_share(self):
         # SI 1,000, retained line 400, surplus limit 300 -> 300/1,000 = 30% of each loss.
         lay = layer(ContractType.SURPLUS_SHARE, 400.0, 300.0, aad=20.0, sum_insured=1_000.0)
         ceded, f = apply(lay, [100.0, 200.0])  # R = 30 + 60 = 90 -> 90 - 20 = 70
-        self.assertListClose(ceded, [70.0])
+        self.assert_list_close(ceded, [70.0])
         self.assertEqual(f, [0.0])
 
     def test_legacy_zero_zero_is_unlimited(self):
@@ -200,7 +200,8 @@ class TestAnnualTermsBindings(unittest.TestCase):
         self.assertEqual(lay.reinstatement_premium_factor(1_000.0), 0.0)
         # Negative k counts as none; a zero limit never divides by zero.
         self.assertEqual(layer(k=-1).aggregate_capacity, math.inf)
-        self.assertEqual(layer(limit=0.0, k=2, rates={1: 1.0}).reinstatement_premium_factor(5.0), 0.0)
+        zero_limit = layer(limit=0.0, k=2, rates={1: 1.0})
+        self.assertEqual(zero_limit.reinstatement_premium_factor(5.0), 0.0)
 
 
 def _sim_assumptions(**kw):
@@ -392,7 +393,7 @@ class TestQuotaShareCessionAgainstFrozenBaseline(unittest.TestCase):
         frozen_rows = [r for r in EXPECTED["pricing"]["by_layer_year"] if r["layer_id"] == 2]
         qs_rows = rows[rows["layer_id"] == 2].to_dict("records")
         self.assertEqual(len(qs_rows), len(frozen_rows))
-        for row, old in zip(qs_rows, frozen_rows):
+        for row, old in zip(qs_rows, frozen_rows, strict=True):
             for key in ("ceded_paid", "ceded_incurred", "loss_ratio"):
                 assert_close(row[key], self._half(old[key]), key)
 

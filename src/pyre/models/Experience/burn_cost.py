@@ -374,7 +374,8 @@ class BurnCostModel:
         exposures_list: List[float] = []
         for yr in self._modelling_years:
             if yr in layer_claims and yr in aggregate_exposures:
-                trend_factors.append(1.0)  # Default trend factor, could be replaced with actual trend factors
+                # Default trend factor, could be replaced with actual trend factors
+                trend_factors.append(1.0)
                 losses.append(layer_claims[yr].get("latest_incurred", 0.0))
                 dev_factors.append(self._development_pattern.get(yr, 1.0))
                 exposures_list.append(aggregate_exposures[yr].get("earned", 0.0))
@@ -420,7 +421,9 @@ class BurnCostModel:
                         trend_factors, losses, dev_factors, exposures_list, decay_factor
                     )
                 else:  # BF
-                    ultimate_claims = projection_fn(latest_incurred, earned_exposure, dev_factor, a_priori_value)
+                    ultimate_claims = projection_fn(
+                        latest_incurred, earned_exposure, dev_factor, a_priori_value
+                    )
 
                 # Calculate burn cost as ultimate claims divided by earned exposure
                 burn_costs[year] = ultimate_claims / earned_exposure if earned_exposure > 0 else 0.0

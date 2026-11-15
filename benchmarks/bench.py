@@ -75,7 +75,10 @@ def main() -> None:
         ("Simulation.run(), 10k sims, 4 layers", median_seconds(simulation_10k)),
         ("simulate_ground_up, 10k sims", median_seconds(ground_up_10k)),
         ("apply_layers on cached ground-up, 10k sims, 4 layers", median_seconds(apply_layers_10k)),
-        ("apply_layers on cached ground-up, 10k sims, 1 layer", median_seconds(apply_one_layer_10k)),
+        (
+            "apply_layers on cached ground-up, 10k sims, 1 layer",
+            median_seconds(apply_one_layer_10k),
+        ),
     ]
     print(f"Python {sys.version.split()[0]}, median of {RUNS} runs\n")
     print("| Benchmark | Median (s) |")

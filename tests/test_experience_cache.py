@@ -60,8 +60,11 @@ def _claims(scale=1.0):
         Claim(
             ClaimsMetaData(claim_id=f"C{y}-{i}", currency="USD", contract_limit=5e6,
                            loss_date=date(y, 3, 1 + i)),
-            ClaimDevelopmentHistory([12, 24], [scale * 50_000.0 * (i + 1), scale * 90_000.0 * (i + 1)],
-                                    [scale * 120_000.0 * (i + 1), scale * 250_000.0 * (i + 1)]),
+            ClaimDevelopmentHistory(
+                [12, 24],
+                [scale * 50_000.0 * (i + 1), scale * 90_000.0 * (i + 1)],
+                [scale * 120_000.0 * (i + 1), scale * 250_000.0 * (i + 1)],
+            ),
         )
         for y in YEARS for i in range(3)
     ])
@@ -137,9 +140,9 @@ class TestTrendingRunsOncePerBurnCost(unittest.TestCase):
         self.assertEqual(CountingTrending.calls["claims"], 2)  # re-trended once on read
         self.assertEqual(CountingTrending.calls["exposures"], 0)  # exposures untouched
 
-        self.data.aggregate_exposures
+        _ = self.data.aggregate_exposures
         self.data.exposures = _exposures()
-        self.data.aggregate_exposures
+        _ = self.data.aggregate_exposures
         self.assertEqual(CountingTrending.calls["exposures"], 2)
         self.assertEqual(CountingTrending.calls["claims"], 2)  # claims untouched
 
@@ -155,7 +158,7 @@ class TestTrendingRunsOncePerBurnCost(unittest.TestCase):
         self.assertEqual(CountingTrending.calls["claims"], 3)  # contract change: no re-trend
 
         self.data.invalidate_cache()
-        self.data.trended_claims
+        _ = self.data.trended_claims
         self.assertEqual(CountingTrending.calls["claims"], 4)
 
     def test_in_place_layer_edit_is_detected(self):
