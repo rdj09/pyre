@@ -5,13 +5,15 @@
 from math import log
 
 def frequency_extrapolate(frequency_deductible_one:float,deductible_one:float,deductible_two:float, alpha:float) ->float:
-    return frequency_deductible_one * ((deductible_one/deductible_two)**alpha)
+    result: float = frequency_deductible_one * ((deductible_one/deductible_two)**alpha)
+    return result
 
 def average_layer_loss(alpha:float, deductible:float, excess:float)->float:
     if alpha == 1.0:
         return deductible*log(1+excess/deductible,2)
     else:
-        return (deductible/(alpha + 1))*(1-((1+excess/deductible)**(1-alpha)))
+        result: float = (deductible/(alpha + 1))*(1-((1+excess/deductible)**(1-alpha)))
+        return result
 
 def risk_premium_extropolate(risk_premium_lower_layer:float, excess_lower:float, deductible_lower:float,excess_upper:float, deductible_upper:float,alpha:float)->float:
     if alpha == 1.0:
@@ -21,9 +23,10 @@ def risk_premium_extropolate(risk_premium_lower_layer:float, excess_lower:float,
             ((excess_lower+deductible_lower)*log(1+excess_lower/deductible_lower,2) - deductible_lower*log(1+excess_lower/deductible_lower,2))
         )
     else:
-        return risk_premium_lower_layer*(
+        result: float = risk_premium_lower_layer*(
         (((excess_upper+deductible_upper)**(1-alpha)) - deductible_upper**(1-alpha))
     /
     (((excess_lower+deductible_lower)**(1-alpha)) - deductible_lower**(1-alpha)))
+        return result
 
     

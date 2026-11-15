@@ -1,3 +1,5 @@
+from typing import Any
+
 from ... import _core
 
 
@@ -16,7 +18,9 @@ def pareto_ilf(limit_1: float, limit_2: float, alpha: float, x_m: float) -> floa
     return _core.pareto_ilf(limit_1, limit_2, alpha, x_m)
 
 
-def power_ilf(limit: float, basic_limit: float, power_parameter: float) -> float:
+def power_ilf(limit: Any, basic_limit: float, power_parameter: float) -> Any:
+    """Power-curve ILF ``(limit / basic_limit) ** power_parameter``; ``limit`` is a float,
+    ``None`` (unlimited) or a numpy array (elementwise)."""
     if _is_scalar(limit):
         return _core.power_ilf(limit, basic_limit, power_parameter)
     # Array-valued limits (numpy) keep the elementwise Python formula.
