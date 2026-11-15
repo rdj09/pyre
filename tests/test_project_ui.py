@@ -15,12 +15,14 @@ from app.audit import apply_claims_edit
 from app.frames import claims_to_frame
 from app.main import TAB_TITLES, build_tabs, build_workbench
 from app.pages.changes import build_changes_page
+from app.pages.compare import build_compare_page
 from app.pages.contract_config import build_contract_config_page
 from app.pages.data_loading import build_data_loading_page
 from app.pages.model_library import build_model_library_page
 from app.pages.models import build_models_page
 from app.pages.project import build_project_bar, open_startup_project
 from app.pages.results import build_results_page
+from app.persistence import save_project_version
 from app.project import recent
 from app.project.session import ProjectSession
 from app.project.store import ProjectError, ProjectStore
@@ -409,6 +411,31 @@ class TestVersionsAndModels(_ProjectCase):
         self.assertTrue(self.store.version(copy.id).is_final)
         manifest = (self.store.path / copy.export_dir / "manifest.json").read_text()
         self.assertIn('"is_final": true', manifest)
+
+    def test_compare_two_project_versions(self):
+        contract = self._priceable()
+        results = build_results_page(self.state)
+        _find(results, "Button", "Run pricing").clicks += 1
+        first = save_project_version(self.state, "first")
+        browser_edit(_find(contract, "Tabulator", "Layers"), 0, "occurrence_limit", 50_000.0)
+        _find(contract, "Button", "Add layer").clicks += 1
+        _contract_form(contract, cedent="Beta")
+        _find(build_results_page(self.state), "Button", "Run pricing").clicks += 1
+        second = save_project_version(self.state, "second")
+        self.assertIsInstance(first, int)
+        self.assertIsInstance(second, int)
+        page = build_compare_page(self.state)
+        picker = _find(page, "MultiChoice")
+        self.assertEqual(sorted(picker.options.values()), [first, second])
+        picker.value = [second, first]
+        _find(page, "Button", "Compare").clicks += 1
+        layer_changes = _find(page, "Tabulator", "Layer changes").value
+        self.assertEqual(list(layer_changes["field"]), ["occurrence_limit"])
+        self.assertFalse(_find(page, "Tabulator", "Results changes").value.empty)
+        summary = next(m.object for m in page.select(pn.pane.Markdown) if "Layers added" in
+                       str(m.object))
+        self.assertIn("2", summary)
+        self.assertFalse(_find(page, "Tabulator", "Model headline changes").value.empty)
 
     def test_library_shows_a_versions_edits(self):
         page = self._demo()

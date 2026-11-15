@@ -21,6 +21,9 @@ from app.chart_cache import (
     diff_bundles,
 )
 from app.db import (
+    ModelSnapshot,
+    VersionDiff,
+    diff_snapshots,
     load_chart_cache,
     load_model_runs,
     load_notes,
@@ -29,6 +32,7 @@ from app.db import (
     save_chart_cache,
     save_model_runs,
 )
+from app.frames import frame_from_payload
 from app.models_service import MODEL_TITLES, ModelOutput, run_model
 from app.notes import NoteRecord
 from app.service import PricingResults
@@ -60,6 +64,31 @@ def save_project_version(
     )
     state.project_version_id = version_id
     return version_id
+
+
+def diff_project_versions(store: Any, version_id_old: int, version_id_new: int) -> VersionDiff:
+    """Compare two versions of an open project (``ProjectStore``) like ``app.db.diff_versions``:
+    inputs from each version's replay, results from its saved experience-rating frame."""
+
+    def side(version_id: int) -> tuple[ModelSnapshot, list[dict], dict, dict[str, str]]:
+        rs = store.version_state(version_id)
+        snapshot = ModelSnapshot(rs.claims, rs.exposures, rs.contract_metadata, list(rs.layers))
+        runs = store.version_results(version_id)
+        rows: list[dict] = []
+        frames = runs.get("experience", {}).get("outputs", {}).get("frames", {})
+        if "by_layer_year" in frames:
+            try:
+                rows = frame_from_payload(frames["by_layer_year"]).to_dict("records")
+            except ValueError:
+                rows = []
+        notes = {k: n.markdown for k, n in store.notes(version_id).items()}
+        return snapshot, rows, runs, notes
+
+    old, new = side(version_id_old), side(version_id_new)
+    return diff_snapshots(
+        old[0], new[0], old[1], new[1],
+        runs_old=old[2], runs_new=new[2], notes_old=old[3], notes_new=new[3],
+    )
 
 
 def load_project_version(state: WorkbenchState, version_id: int) -> list[str]:
