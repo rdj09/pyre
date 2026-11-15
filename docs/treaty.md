@@ -11,11 +11,71 @@ the functions in `treaty/layer_loss_functions.py`:
 |---|---|---|
 | `EXCESS_OF_LOSS`, `AGGREGATE_STOP_LOSS` | `max(min(gross − attachment, limit), 0)` | Standard XOL layer recovery. |
 | `FRANCHISE_DEDUCTIBLE` | `gross if gross > attachment else 0`, capped at `limit` | Franchise deductible: whole loss ceded once attachment is pierced, not just the excess. |
-| `QUOTA_SHARE` | `gross` (unscaled) | Deliberate: QS share/cession is applied by the caller, not inside `loss_to_layer_fn` — see the docstring note on `loss_to_layer_fn` in `contracts.py`. |
+| `QUOTA_SHARE` | `cession × gross` | `RILayer.cession` defaults to `1.0` (the whole loss). Before the annual-terms change a QS layer ignored its cession and always ceded the whole loss. |
 | `SURPLUS_SHARE` | `ceded = min(max(sum_insured − retained_line, 0), surplus_limit) / sum_insured * gross` | Per-risk cession percentage capped at the surplus treaty's limit (`retained_line` = `occurrence_attachment`, `surplus_limit` = `occurrence_limit`). Requires `RILayer.sum_insured` to be set — `loss_to_layer_fn` raises `ValueError` if it is `None`. See `layer_loss_functions.surplus_share_calculation`. |
+
+These are **per-occurrence** formulas. The layer's annual terms are applied on top,
+once per year — see the next section.
 
 Reference: Clark, D.R. (1996/2014), *Basics of Reinsurance Pricing*, CAS Study
 Note — [casact.org](https://www.casact.org/sites/default/files/old/studynotes_clark_2014.pdf).
+
+## Annual terms: aggregate deductible, aggregate limit, reinstatements, stop loss
+
+For each year (each simulated year in `Simulation`, each modelling year in
+`summarize_by_layer_year`) a layer's ceded loss is:
+
+1. Per-occurrence recoveries `r_i = loss_to_layer_fn(x_i)` for the year's ground-up
+   losses `x_i` (table above).
+2. `AGGREGATE_STOP_LOSS`: the annual ground-up sum `S = Σ x_i`, then
+   `C = min(max(S − aggregate_attachment, 0), cap)`. The occurrence terms are ignored.
+3. Every other type: `R = Σ r_i`, then `C = min(max(R − aggregate_attachment, 0), cap)`.
+4. `cap = aggregate_limit` if it is > 0; otherwise `occurrence_limit × (1 + number_of_reinstatements)`
+   for an `EXCESS_OF_LOSS` or `FRANCHISE_DEDUCTIBLE` layer with reinstatements;
+   otherwise unlimited. So the legacy `aggregate_limit = 0` with no reinstatements
+   stays unlimited, and default terms give exactly the old numbers.
+5. Reinstatement premium factor, pro rata as to amount (not time), with
+   `L = occurrence_limit`, `k = number_of_reinstatements` and
+   `rate_j = reinstatement_cost[j]` (a missing `j` is a free reinstatement):
+
+   `f = Σ_{j=1..k} rate_j × min(max(C − (j−1)·L, 0), L) / L`
+
+   Reinstatement premium = `f × deposit premium`. Reinstatements apply only to the XoL
+   family (`EXCESS_OF_LOSS`, `FRANCHISE_DEDUCTIBLE`); on a proportional layer or a
+   stop loss `number_of_reinstatements` is ignored and `f = 0`.
+
+`RILayer` exposes the annual terms directly:
+
+| Member | Returns |
+|---|---|
+| `aggregate_capacity` | `cap` from step 4 (`inf` when unlimited) |
+| `annual_ceded(recoveries_total, ground_up_total)` | `C` from steps 2–3 (uses `ground_up_total` for a stop loss, `recoveries_total` otherwise) |
+| `reinstatement_premium_factor(annual_ceded)` | `f` from step 5 |
+
+Worked example — 100 xs 50, two reinstatements, the first at 100% and the second at 50%
+(`cap = 100 × 3 = 300`):
+
+```python
+from pyre.treaty import ContractType, RILayer
+
+layer = RILayer(
+    layer_id=1, layer_name="100 xs 50", layer_type=ContractType.EXCESS_OF_LOSS,
+    occurrence_attachment=50, occurrence_limit=100,
+    aggregate_attachment=0, aggregate_limit=0,
+    subject_lines_of_business=[], subject_lob_exposure_amounts=[],
+    full_subject_premium=0, written_line=1.0, signed_line=1.0,
+    number_of_reinstatements=2, reinstatement_cost={1: 1.0, 2: 0.5},
+)
+# A year with losses 200 and 130: r = 100 + 80, so R = 180.
+c = layer.annual_ceded(180.0, 330.0)       # 180.0 (below cap 300)
+f = layer.reinstatement_premium_factor(c)  # 1.0 * 100/100 + 0.5 * 80/100 = 1.4
+```
+
+The same terms run in Rust over many years at once: `pyre._core.apply_layers(ground_up,
+layers)` returns `{layer_id: {"ceded": [...], "reinstatement_premium_factor": [...]}}`
+(see [Models: Aggregate Features](models.md#aggregate-features)). Every formula above
+has a hand-computed test in `tests/test_engine_terms.py` and in the Rust unit tests of
+`rust/pyre-core/src/treaty.rs`.
 
 ## Core Classes
 
@@ -67,7 +127,7 @@ layer = RILayer(
     written_line=1.0,
     signed_line=0.1,  # 10% share
     number_of_reinstatements=1,
-    reinstatement_cost={"1": 1.0}  # 100% of premium for first reinstatement
+    reinstatement_cost={1: 1.0}  # 100% of premium for the first reinstatement
 )
 
 # Create a reinsurance contract
