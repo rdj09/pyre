@@ -14,7 +14,8 @@ an existing version, so it does not call `on_change`.
 from __future__ import annotations
 
 import copy
-from typing import Callable, Optional, cast
+from types import SimpleNamespace
+from typing import Any, Callable, Optional, cast
 
 import pandas as pd
 import panel as pn
@@ -34,7 +35,10 @@ from app.db import (
     set_final,
 )
 from app.frames import claims_to_frame, exposures_to_frame
-from app.persistence import load_presentation
+from app.persistence import load_presentation, load_project_version
+from app.project.bundle import write_version_export
+from app.project.events import ReplayState
+from app.project.store import ProjectError, VersionInfo
 from app.service import PricingResults
 from app.state import WorkbenchState
 from app.tables import make_table
@@ -140,11 +144,164 @@ def _log_frame(log) -> pd.DataFrame:
     return pd.DataFrame([rec.to_row() for rec in log], columns=LOG_COLUMNS)
 
 
+PROJECT_CATALOG_COLUMNS = [
+    "id", "label", "is_final", "parent_id", "created_at", "created_by", "event_cursor",
+    "edits", "models", "notes", "export_dir",
+]
+PROJECT_CATALOG_TITLES = {
+    "id": "#", "label": "Label", "is_final": "Final", "parent_id": "Copied from",
+    "created_at": "Created", "created_by": "By", "event_cursor": "Up to change",
+    "edits": "Edits", "models": "Models run", "notes": "Notes", "export_dir": "Folder",
+}
+
+
+def _project_catalog(state: WorkbenchState) -> tuple[list[VersionInfo], pd.DataFrame]:
+    assert state.project is not None
+    store = state.project.store
+    versions = store.list_versions()
+    rows = []
+    for info in versions:
+        version_state = store.version_state(info.id)
+        rows.append({
+            **{col: getattr(info, col) for col in PROJECT_CATALOG_COLUMNS
+               if hasattr(info, col)},
+            "edits": sum(1 for e in version_state.active if e.entity != "settings"),
+            "models": ", ".join(store.version_results(info.id)),
+            "notes": bool(store.notes(info.id)),
+        })
+    return versions, pd.DataFrame(rows, columns=PROJECT_CATALOG_COLUMNS)
+
+
+def _original_snapshot(rs: ReplayState) -> SimpleNamespace:
+    return SimpleNamespace(
+        claims=rs.original_claims, exposures=rs.original_exposures,
+        layers=rs.original_layers, contract_metadata=rs.original_contract,
+    )
+
+
+def _build_project_library(
+    state: WorkbenchState,
+    on_load: Callable[[], None],
+    on_change: Optional[Callable[[], None]] = None,
+) -> pn.Column:
+    """Saved Models for an open project: versions are checkpoints of its event log.
+
+    Load restores a version (a ``restore_version`` event -- undoable, nothing deleted),
+    Copy makes a new version from it, and versions are never deleted.
+    """
+    assert state.project is not None
+    status = pn.pane.Alert(
+        "Select a version below to Load (restore), Copy or mark Final.", alert_type="info"
+    )
+    versions, frame = _project_catalog(state)
+    count_pane = pn.pane.Markdown(f"{len(versions)} saved version(s) in *{state.project.name}*")
+    catalog_table = make_table(frame, name="Saved versions", titles=PROJECT_CATALOG_TITLES)
+    version_select = pn.widgets.Select(
+        name="Version", options={f"{v.id}: {v.label}": v.id for v in versions}
+    )
+    log_table = make_table(_log_frame([]), name="Edit log")
+    diff_table = make_table(pd.DataFrame(columns=DIFF_COLUMNS), name="Original vs edited")
+    mark_final_checkbox = pn.widgets.Checkbox(name="Mark as final", value=False)
+    copy_label_input = pn.widgets.TextInput(name="New label (for Copy)", value="")
+    load_button = pn.widgets.Button(name="Load", button_type="primary")
+    copy_button = pn.widgets.Button(name="Copy", button_type="default")
+    mark_final_button = pn.widgets.Button(name="Apply final status", button_type="default")
+
+    def _selected_id() -> Optional[int]:
+        return cast(Optional[int], version_select.value)
+
+    def _refresh_audit_views(*_events) -> None:
+        version_id = _selected_id()
+        if version_id is None or state.project is None:
+            log_table.value = _log_frame([])
+            diff_table.value = pd.DataFrame(columns=DIFF_COLUMNS)
+            return
+        rs = state.project.store.version_state(version_id)
+        log = rs.edit_records()
+        log_table.value = _log_frame(log)
+        rows = original_vs_current_rows(_original_snapshot(rs), rs, log)
+        diff_table.value = pd.DataFrame(rows, columns=DIFF_COLUMNS)
+
+    def _refresh_catalog() -> None:
+        refreshed, refreshed_frame = _project_catalog(state)
+        catalog_table.value = refreshed_frame
+        count_pane.object = f"{len(refreshed)} saved version(s)"
+        version_select.options = {f"{v.id}: {v.label}": v.id for v in refreshed}
+        _refresh_audit_views()
+
+    def _say(text: str, kind: Any) -> None:
+        status.object, status.alert_type = text, kind
+
+    def _on_load(_event):
+        version_id = _selected_id()
+        if version_id is None:
+            _say("Select a version to load first.", "warning")
+            return
+        try:
+            problems = load_project_version(state, version_id)
+        except (ProjectError, ValueError) as exc:
+            _say(f"Could not restore version #{version_id}: {exc}", "danger")
+            return
+        _say(f"Restored version #{version_id} (Undo goes back). See tabs 1-3 for its inputs "
+             "and results and 7 for its rating models.", "success")
+        if problems:
+            _say(status.object + " " + " ".join(problems), "warning")
+        on_load()
+
+    def _on_copy(_event):
+        version_id = _selected_id()
+        if version_id is None or state.project is None:
+            _say("Select a version to copy first.", "warning")
+            return
+        label = copy_label_input.value.strip() or f"Copy of #{version_id}"
+        new_id = state.project.copy_version(version_id, label)
+        _refresh_catalog()
+        _say(f"Copied version #{version_id} to new version #{new_id} ('{label}').", "success")
+        if on_change is not None:
+            on_change()
+
+    def _on_mark_final(_event):
+        version_id = _selected_id()
+        if version_id is None or state.project is None:
+            _say("Select a version to mark first.", "warning")
+            return
+        state.project.store.set_final(version_id, mark_final_checkbox.value)
+        write_version_export(state.project.store, version_id)  # manifest carries the flag
+        _refresh_catalog()
+        word = "final" if mark_final_checkbox.value else "not final"
+        _say(f"Version #{version_id} marked {word}.", "success")
+
+    version_select.param.watch(_refresh_audit_views, "value")
+    _refresh_audit_views()
+    load_button.on_click(_on_load)
+    copy_button.on_click(_on_copy)
+    mark_final_button.on_click(_on_mark_final)
+
+    return pn.Column(
+        "## Saved models",
+        count_pane,
+        pn.pane.Markdown(
+            "Versions are checkpoints of the project's change history and are never deleted. "
+            f"Each has a readable folder under `{state.project.store.versions_dir}`."
+        ),
+        catalog_table,
+        pn.Row(version_select, mark_final_checkbox, mark_final_button),
+        pn.Row(load_button, copy_label_input, copy_button),
+        status,
+        "### Edit log",
+        log_table,
+        "### Original vs edited",
+        diff_table,
+    )
+
+
 def build_model_library_page(
     state: WorkbenchState,
     on_load: Callable[[], None],
     on_change: Optional[Callable[[], None]] = None,
 ) -> pn.Column:
+    if state.project is not None:
+        return _build_project_library(state, on_load, on_change)
     status = pn.pane.Alert(
         "Select a version below to Load, Copy, Delete, or mark Final.", alert_type="warning"
     )

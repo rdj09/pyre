@@ -30,6 +30,7 @@ from app.db import (
     list_versions,
 )
 from app.notes import NOTE_SECTIONS
+from app.persistence import diff_project_versions
 from app.state import WorkbenchState
 from app.tables import make_table
 
@@ -108,7 +109,18 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
         "Select exactly two versions below, then click Compare.", alert_type="warning"
     )
 
-    summaries = list_versions(DB_PATH)
+    # With a project open its versions are compared (app.project); otherwise the legacy DB.
+    def _list():
+        if state.project is not None:
+            return state.project.store.list_versions()
+        return list_versions(DB_PATH)
+
+    def _diff(id_old: int, id_new: int) -> VersionDiff:
+        if state.project is not None:
+            return diff_project_versions(state.project.store, id_old, id_new)
+        return diff_versions(DB_PATH, id_old, id_new)
+
+    summaries = _list()
     version_picker = pn.widgets.MultiChoice(
         name="Versions to compare (select exactly two)",
         options=_version_options(summaries),
@@ -135,7 +147,7 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
             status.alert_type = "warning"
             return
 
-        current_summaries = list_versions(DB_PATH)
+        current_summaries = _list()
         by_id = {summary.id: summary for summary in current_summaries}
         id_a, id_b = selected
         summary_a = by_id.get(id_a)
@@ -147,8 +159,8 @@ def build_compare_page(state: WorkbenchState) -> pn.Column:
 
         id_old, id_new = _order_old_new(id_a, summary_a, id_b, summary_b)
         try:
-            diff = diff_versions(DB_PATH, id_old, id_new)
-        except IncompatibleSnapshotError as exc:
+            diff = _diff(id_old, id_new)
+        except (IncompatibleSnapshotError, ValueError) as exc:
             status.object = str(exc)
             status.alert_type = "danger"
             return

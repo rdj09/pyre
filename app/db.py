@@ -751,8 +751,10 @@ def _headlines(runs: dict[str, dict[str, Any]]) -> dict[tuple[str, str], Any]:
     }
 
 
-def _model_output_changes(path: Path, old_id: int, new_id: int) -> list[ModelOutputChange]:
-    old, new = (_headlines(load_model_runs(path, vid)) for vid in (old_id, new_id))
+def _model_output_changes(
+    runs_old: dict[str, dict[str, Any]], runs_new: dict[str, dict[str, Any]]
+) -> list[ModelOutputChange]:
+    old, new = _headlines(runs_old), _headlines(runs_new)
     return [
         ModelOutputChange(key[0], key[1], old.get(key), new.get(key))
         for key in sorted(old.keys() | new.keys())
@@ -760,9 +762,7 @@ def _model_output_changes(path: Path, old_id: int, new_id: int) -> list[ModelOut
     ]
 
 
-def _notes_changed(path: Path, old_id: int, new_id: int) -> list[str]:
-    old = {k: n.markdown for k, n in load_notes(path, old_id).items()}
-    new = {k: n.markdown for k, n in load_notes(path, new_id).items()}
+def _notes_changed(old: Mapping[str, str], new: Mapping[str, str]) -> list[str]:
     return sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
 
 
@@ -787,7 +787,31 @@ def _exposures_count_and_total_value(exposures: Optional[Exposures]) -> tuple[in
 def diff_versions(path: Path, version_id_old: int, version_id_new: int) -> VersionDiff:
     snapshot_old, by_layer_year_old, _ = load_version(path, version_id_old)
     snapshot_new, by_layer_year_new, _ = load_version(path, version_id_new)
+    return diff_snapshots(
+        snapshot_old,
+        snapshot_new,
+        by_layer_year_old,
+        by_layer_year_new,
+        runs_old=load_model_runs(path, version_id_old),
+        runs_new=load_model_runs(path, version_id_new),
+        notes_old={k: n.markdown for k, n in load_notes(path, version_id_old).items()},
+        notes_new={k: n.markdown for k, n in load_notes(path, version_id_new).items()},
+    )
 
+
+def diff_snapshots(
+    snapshot_old: ModelSnapshot,
+    snapshot_new: ModelSnapshot,
+    by_layer_year_old: Sequence[Mapping[str, Any]],
+    by_layer_year_new: Sequence[Mapping[str, Any]],
+    *,
+    runs_old: dict[str, dict[str, Any]],
+    runs_new: dict[str, dict[str, Any]],
+    notes_old: Mapping[str, str],
+    notes_new: Mapping[str, str],
+) -> VersionDiff:
+    """The ``VersionDiff`` of two versions' inputs, cached by-layer-year rows, model runs
+    (``{model_key: {"outputs": {"headline": ...}}}``) and latest notes per section."""
     claims_count_old, claims_total_incurred_old = _claims_count_and_total_incurred(
         snapshot_old.claims
     )
@@ -860,6 +884,6 @@ def diff_versions(path: Path, version_id_old: int, version_id_new: int) -> Versi
         results_changes=results_changes,
         layers_added=layers_added,
         layers_removed=layers_removed,
-        notes_changed=_notes_changed(path, version_id_old, version_id_new),
-        model_output_changes=_model_output_changes(path, version_id_old, version_id_new),
+        notes_changed=_notes_changed(notes_old, notes_new),
+        model_output_changes=_model_output_changes(runs_old, runs_new),
     )

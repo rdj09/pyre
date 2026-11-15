@@ -3,7 +3,8 @@
 Typing updates ``state.notes`` only -- notes are commentary, never a pricing input,
 so editing one does not go through ``mark_inputs_changed``. They are stored with
 "Save Version", or straight onto the loaded version with this editor's
-"Save notes to version" button (a new insert-only revision, no new version).
+"Save notes to version" button (a new insert-only revision, no new version). With a
+project open every accepted edit is committed at once as a working-note revision.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ def _caption(state: WorkbenchState, section_key: str) -> str:
     if stored is None:
         return "Not saved yet."
     when = stored.edited_at[:16].replace("T", " ")
-    return f"Last saved {when} UTC by {stored.edited_by}."
+    where = " to the project" if state.project is not None else ""
+    return f"Last saved{where} {when} UTC by {stored.edited_by}."
 
 
 def build_notes_editor(state: WorkbenchState, section_key: str, db_path: Path) -> pn.Card:
@@ -49,10 +51,13 @@ def build_notes_editor(state: WorkbenchState, section_key: str, db_path: Path) -
     history = pn.Column(sizing_mode="stretch_width")
 
     def _refresh_history() -> None:
-        if state.loaded_version_id is None:
+        if state.project is not None:  # the project's working-note revisions
+            revisions = state.project.store.notes_history(None, section_key)
+        elif state.loaded_version_id is None:
             history[:] = []
             return
-        revisions = notes_history(db_path, state.loaded_version_id, section_key)
+        else:
+            revisions = notes_history(db_path, state.loaded_version_id, section_key)
         history[:] = [
             pn.pane.Markdown(
                 f"**{rec.edited_at[:16].replace('T', ' ')} — {rec.edited_by}**\n\n"
@@ -66,7 +71,13 @@ def build_notes_editor(state: WorkbenchState, section_key: str, db_path: Path) -
         preview.object = safe_markdown(event.new or "") or "*Nothing written yet.*"
 
     def _on_value(event) -> None:
-        state.notes[section_key] = event.new or ""
+        # Project mode: the revision is committed to the project before state changes.
+        saved = state.set_note(section_key, event.new or "")
+        if saved is not None:
+            caption.object = _caption(state, section_key)
+            status.object = ""
+            _refresh_history()
+            return
         status.object = (
             "*Unsaved changes.*" if section_key in state.changed_note_sections() else ""
         )

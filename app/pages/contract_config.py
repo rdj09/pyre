@@ -11,8 +11,15 @@ from typing import Optional
 import panel as pn
 from bokeh.models.widgets.tables import NumberFormatter
 
-from app.audit import ADDED_FIELD, LAYERS_EDITABLE, EditRecord, apply_layer_edit
+from app.audit import (
+    ADDED_FIELD,
+    LAYERS_EDITABLE,
+    REMOVED_FIELD,
+    EditRecord,
+    apply_layer_edit,
+)
 from app.frames import layers_to_frame
+from app.project.store import ProjectError
 from app.service import build_contract_metadata, build_layer
 from app.state import WorkbenchState
 from app.tables import highlight_edits, make_table
@@ -48,14 +55,22 @@ LAYER_FORMATTERS = {
 }
 
 LAYER_COLUMNS = list(RILayer.field_names())
+_REJECTED = (KeyError, ValueError, TypeError, IndexError, ProjectError)
 
 
 def _handle_layer_edit(state: WorkbenchState, row: int, column: str, value) -> Optional[str]:
     """Apply a layer cell edit (``row`` is positional) to ``state``; return an error or None."""
+    if state.project is not None:
+        try:
+            layer_id = state.layers[row].layer_id
+            state.apply_project(lambda p: p.set_layer_field(layer_id, column, value))
+        except _REJECTED as exc:
+            return f"Edit rejected: {exc}"
+        return None
     try:
         layer_id = state.layers[row].layer_id
         new_layers, record = apply_layer_edit(state.layers, layer_id, column, value)
-    except (KeyError, ValueError, TypeError, IndexError) as exc:
+    except _REJECTED as exc:
         return f"Edit rejected: {exc}"
     if record is not None:
         if state.original_layers is None:
@@ -74,6 +89,12 @@ def _handle_add_layer(state: WorkbenchState, layer: RILayer) -> Optional[str]:
     """
     if any(existing.layer_id == layer.layer_id for existing in state.layers):
         return f"Layer ID {layer.layer_id} is already used -- choose a different Layer ID."
+    if state.project is not None:
+        try:
+            state.apply_project(lambda p: p.add_layer(layer))
+        except _REJECTED as exc:
+            return f"Layer not added: {exc}"
+        return None
     if state.has_layer_baseline():
         if state.original_layers is None:
             state.original_layers = [copy.deepcopy(lyr) for lyr in state.layers]
@@ -89,6 +110,54 @@ def _handle_add_layer(state: WorkbenchState, layer: RILayer) -> Optional[str]:
             )
         )
     state.layers.append(layer)
+    state.mark_inputs_changed()
+    return None
+
+
+def _handle_remove_layer(state: WorkbenchState, layer_id: int) -> Optional[str]:
+    """Remove the layer with ``layer_id``; return an error or None.
+
+    Same rule as adding (Ruling L): logged as ``__removed__`` once a layer baseline exists,
+    so "Revert all edits" brings it back; in project mode a ``remove_layer`` event.
+    """
+    layer = next((lyr for lyr in state.layers if lyr.layer_id == layer_id), None)
+    if layer is None:
+        return f"There is no layer {layer_id}."
+    if state.project is not None:
+        try:
+            state.apply_project(lambda p: p.remove_layer(layer_id))
+        except _REJECTED as exc:
+            return f"Layer not removed: {exc}"
+        return None
+    if state.has_layer_baseline():
+        if state.original_layers is None:
+            state.original_layers = [copy.deepcopy(lyr) for lyr in state.layers]
+        state.edit_log.append(
+            EditRecord(
+                entity="layers",
+                record_key=str(layer_id),
+                field=REMOVED_FIELD,
+                old_value=layer.to_dict(),
+                new_value=None,
+                edited_at=datetime.now(timezone.utc).isoformat(),
+                edited_by=getpass.getuser(),
+            )
+        )
+    state.layers = [lyr for lyr in state.layers if lyr.layer_id != layer_id]
+    state.mark_inputs_changed()
+    return None
+
+
+def _handle_save_contract(state: WorkbenchState, metadata) -> Optional[str]:
+    """Store the contract metadata; in project mode committed first (the first save is the
+    contract's original, later saves are per-field edits)."""
+    if state.project is not None:
+        try:
+            state.apply_project(lambda p: p.set_contract(metadata), inputs_changed=False)
+        except _REJECTED as exc:
+            return f"Contract not saved: {exc}"
+    else:
+        state.contract_metadata = metadata
     state.mark_inputs_changed()
     return None
 
@@ -161,6 +230,7 @@ def build_contract_config_page(
             if on_edit is not None:
                 on_edit(False)
         layer_table.value = layers_to_frame(state.layers)
+        _refresh_remove_options()
 
     layer_table.on_edit(_on_layer_edit)
 
@@ -180,6 +250,11 @@ def build_contract_config_page(
     sum_insured = pn.widgets.FloatInput(name="Sum insured (SURPLUS_SHARE only)", value=0.0)
 
     add_layer_button = pn.widgets.Button(name="Add layer", button_type="default")
+    remove_layer_select = pn.widgets.Select(
+        name="Layer to remove",
+        options={f"{lyr.layer_id}: {lyr.layer_name}": lyr.layer_id for lyr in state.layers},
+    )
+    remove_layer_button = pn.widgets.Button(name="Remove layer", button_type="default")
     save_contract_button = pn.widgets.Button(name="Save contract metadata", button_type="primary")
 
     def _on_add_layer(_event):
@@ -200,9 +275,33 @@ def build_contract_config_page(
             status.alert_type = "danger"
             return
         layer_table.value = layers_to_frame(state.layers)
+        _refresh_remove_options()
         layer_id.value = layer_id.value + 1
         layer_name.value = f"Layer {layer_id.value}"
         status.object = f"Layer {state.layers[-1].layer_id} added."
+        status.alert_type = "success"
+        if on_edit is not None:
+            on_edit(False)
+
+    def _refresh_remove_options():
+        remove_layer_select.options = {
+            f"{lyr.layer_id}: {lyr.layer_name}": lyr.layer_id for lyr in state.layers
+        }
+
+    def _on_remove_layer(_event):
+        if remove_layer_select.value is None:
+            status.object = "Select a layer to remove first."
+            status.alert_type = "warning"
+            return
+        removed = remove_layer_select.value
+        error = _handle_remove_layer(state, removed)
+        if error:
+            status.object = error
+            status.alert_type = "danger"
+            return
+        layer_table.value = layers_to_frame(state.layers)
+        _refresh_remove_options()
+        status.object = f"Layer {removed} removed."
         status.alert_type = "success"
         if on_edit is not None:
             on_edit(False)
@@ -218,8 +317,11 @@ def build_contract_config_page(
             "inception_date": inception_date.value,
             "expiration_date": expiration_date.value,
         }
-        state.contract_metadata = build_contract_metadata(form)
-        state.mark_inputs_changed()
+        error = _handle_save_contract(state, build_contract_metadata(form))
+        if error:
+            status.object = error
+            status.alert_type = "danger"
+            return
         if state.layers:
             status.object = (
                 f"Contract '{contract_id.value}' saved with {len(state.layers)} layer(s). "
@@ -236,6 +338,7 @@ def build_contract_config_page(
             on_edit(False)
 
     add_layer_button.on_click(_on_add_layer)
+    remove_layer_button.on_click(_on_remove_layer)
     save_contract_button.on_click(_on_save_contract)
 
     return pn.Column(
@@ -254,6 +357,7 @@ def build_contract_config_page(
         pn.Row(written_line, signed_line, sum_insured),
         add_layer_button,
         pn.pane.Markdown("*Add one or more layers above, then click Save contract metadata.*"),
+        pn.Row(remove_layer_select, remove_layer_button),
         layer_table,
         save_contract_button,
         status,

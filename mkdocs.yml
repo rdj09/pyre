@@ -33,5 +33,6 @@ nav:
   - Treaty: treaty.md
   - Rate Monitoring: rate_monitoring.md
   - Treaty Pricing Workbench: workbench.md
+  - Project File Format: project_format.md
   - Excel File I/O: io_excel.md
   - About: about.md

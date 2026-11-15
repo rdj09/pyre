@@ -31,12 +31,13 @@ hand needs the same: `PYTHONPATH=. panel serve app/main.py --static-dirs assets=
 | Path | Purpose |
 |---|---|
 | `app/service.py` | Pure-Python core (no `import panel`) — CSV parsing into `Claims`/`Exposures`, form-dict → `RIContractMetadata`/`RILayer`, `run_pricing()` → `PricingResults` (pandas DataFrames). Unit-tested in `tests/test_app_service.py` without a running server. |
-| `app/state.py` | Panel-free shared state (`WorkbenchState`): inputs, results, rating-model settings/outputs, frozen charts, view settings and notes. |
+| `app/state.py` | Panel-free shared state (`WorkbenchState`): inputs, results, rating-model settings/outputs, frozen charts, view settings and notes; with a project open (`state.project`) these are derived from the project. |
+| `app/project/` | Panel-free project storage — `store.py` (`project.db`), `events.py` (pure replay, undo/redo), `session.py` (validated commands), `bundle.py` (version folders, export/import), `migrate.py` (legacy DB import), `recent.py`, CLI `python -m app.project`. See [Project file format](project_format.md). |
 | `app/models_service.py` | Panel-free runners for every rating model (experience, burn cost, frequency/severity, exposure, aggregate) — `run_model(key, settings, model_data)`. |
 | `app/chart_cache.py` | Panel-free chart registry and `ChartBundle` (every chart's dataset), its DB encoding and recompute diff. |
 | `app/notes.py`, `app/persistence.py` | Panel-free note sections/records, and save/load/refresh/recompute of model runs, charts, views and notes. |
-| `app/db.py` | SQLite versioning: inputs, results, edit log, model runs, frozen chart data, view state and insert-only notes per version. |
-| `app/pages/` | Panel UI: data loading, contract, results, saved models, compare, `diagnostics.py` + `charts.py`, `models.py` (rating models tab), `notes.py` (notes editor). |
+| `app/db.py` | Legacy SQLite versioning (`data/workbench.db`, used when no project is open): inputs, results, edit log, model runs, frozen chart data, view state and insert-only notes per version. |
+| `app/pages/` | Panel UI: data loading, contract, results, saved models, compare, `diagnostics.py` + `charts.py`, `models.py` (rating models tab), `notes.py` (notes editor), `project.py` (project bar: picker, Undo/Redo), `changes.py` (Changes tab). |
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). Not named `app.py` — Bokeh's script loader would otherwise register the running script as a module named `app`, shadowing the `app` package. |
 | `app/theme.py` | Freyja Consulting branding (Panel-only — colours, type, header/footer, favicon). See "Branding" below. |
 | `app/assets/` | Brand assets: `brand/` (wordmark + favicon SVGs), `fonts/` (self-hosted Montserrat woff2 + licence), `freyja.css` (component stylesheet), `freyja-page.css` (document-level stylesheet). |
@@ -68,6 +69,10 @@ produce no `git diff` for `app/assets/brand/*.svg`.
 
 ## Walkthrough
 
+0. **Project** — the bar above the tabs shows the open project with **Undo** and
+   **Redo**. Under **Projects**: create a new project, open one by folder, reopen a recent
+   one, or import a legacy `data/workbench.db`. The last project reopens on start. See
+   [Projects, changes and undo](#projects-changes-and-undo).
 1. **Load data** — upload a claims CSV and an exposures CSV, or click
    "Load demo data" to use the bundled `examples/panel_demo/` files.
 2. **Configure contract** — fill in contract metadata (cedent, trigger
@@ -78,7 +83,8 @@ produce no `git diff` for `app/assets/brand/*.svg`.
 3. **Run pricing** — runs `ExperienceModelData` under the hood and shows
    ceded paid/incurred, claim counts, earned premium, and loss ratio per
    layer and modelling year.
-4. **Saved Models** — save a version, then Load / Copy / Delete / Mark final.
+4. **Saved Models** — save a version, then Load / Copy / Delete / Mark final. With a
+   project open, Load restores the version (undoable) and versions are never deleted.
 5. **Compare** — diff two versions: inputs, results, rating-model headline
    figures and which notes changed.
 6. **Diagnostics** — four groups of charts (claims, development &
@@ -96,6 +102,8 @@ produce no `git diff` for `app/assets/brand/*.svg`.
       exposure curve (`E[min(X, p·MPL)] / E[min(X, MPL)]`, MPL defaulting to
       the largest claim) — this needs the `curve-fitting` extra; without it
       the manual parameters are used and a note says so.
+8. **Changes** — every recorded change with its original, before and after values and
+   status; select one to see its cell's full history, **Revert selected** or **Revert all**.
 
 !!! note "What this calculation does (and doesn't) do"
     The workbench applies each layer's loss-to-layer function to trended
@@ -108,6 +116,35 @@ produce no `git diff` for `app/assets/brand/*.svg`.
     known `Trending.calculate_trend_factor` direction bug (see
     [Models: Trending](models.md#trending)), which only affects non-default
     trend factors.
+
+## Projects, changes and undo
+
+A **project** is a folder you own (`<name>.freyja/`, by default under
+`~/Documents/Freyja Projects/`) whose `project.db` is the source of truth; its format is
+documented in [Project file format](project_format.md). With a project open:
+
+- **Originals are kept.** Loaded claims, exposures, the first saved contract and the
+  configured layers are stored unchanged; every edit is an event on top of them.
+- **Every change is saved first.** A cell edit, CSV/demo load, added or removed layer,
+  contract save, model-setting change (on Run) or note is validated, committed to
+  `project.db`, and only then shown. Closing or killing the app loses nothing; there is no
+  "save" for edits.
+- **Calculations use current data** = originals + active edits; the originals stay
+  available for comparison. Edited cells are highlighted.
+- **Undo / Redo** work like a text editor across everything above. **Revert selected**
+  (Changes tab) sets cells back to their originals; **Revert all edits** deactivates every
+  edit. Both are new changes, so Undo brings the edits back. Nothing is ever deleted.
+- **Save Version** checkpoints the current state with its results and notes and writes a
+  readable folder `versions/NNNN-label/` (inputs, originals, edits, settings, results,
+  notes, manifest with sha256s). **Load** restores a version as a new change.
+- While no layer has been edited (and no version saved or restored) adding or removing a
+  layer is still *setup* and changes the layers original, as without a project.
+- `python -m app.project export <project> <folder>` writes the whole project as plain
+  JSON files and `python -m app.project import <folder> <new project>` rebuilds it exactly.
+
+**Compare** diffs two versions of the open project. Without a project the workbench works
+as before: edits live in memory and versions go to the legacy `data/workbench.db` (the
+saved-charts tools below — Refresh from database, Recompute — work on legacy versions only).
 
 ## Notes & saved charts
 

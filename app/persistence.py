@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from app.chart_cache import (
     ChartBundle,
     ChartDiff,
@@ -19,6 +21,9 @@ from app.chart_cache import (
     diff_bundles,
 )
 from app.db import (
+    ModelSnapshot,
+    VersionDiff,
+    diff_snapshots,
     load_chart_cache,
     load_model_runs,
     load_notes,
@@ -27,10 +32,94 @@ from app.db import (
     save_chart_cache,
     save_model_runs,
 )
-from app.models_service import ModelOutput, run_model
+from app.frames import frame_from_payload
+from app.models_service import MODEL_TITLES, ModelOutput, run_model
 from app.notes import NoteRecord
-from app.state import WorkbenchState
+from app.service import PricingResults
+from app.state import STALE_TEXT, WorkbenchState
 from pyre import ExperienceModelData, RIContract
+
+
+def save_project_version(
+    state: WorkbenchState, label: str, *, is_final: bool = False
+) -> int | str:
+    """Save the open project's current state as a version; the new id or a refusal text.
+
+    Same rule as the legacy Save Version: results and model runs must match the inputs,
+    so saved inputs and saved results always agree. The version is a checkpoint of the event
+    log (cursor = last event) plus its results and the latest working notes; its export
+    folder ``versions/NNNN-label/`` is written too.
+    """
+    assert state.project is not None
+    if state.results_stale:
+        return STALE_TEXT
+    if state.stale_models:
+        names = ", ".join(MODEL_TITLES[k] for k in sorted(state.stale_models))
+        return f"Inputs changed since these models were run — re-run them before saving: {names}."
+    version_id = state.project.save_version(
+        label.strip() or "Untitled",
+        parent_id=state.project_version_id,
+        is_final=is_final,
+        results=state.model_runs_payload(),
+    )
+    state.project_version_id = version_id
+    return version_id
+
+
+def diff_project_versions(store: Any, version_id_old: int, version_id_new: int) -> VersionDiff:
+    """Compare two versions of an open project (``ProjectStore``) like ``app.db.diff_versions``:
+    inputs from each version's replay, results from its saved experience-rating frame."""
+
+    def side(version_id: int) -> tuple[ModelSnapshot, list[dict], dict, dict[str, str]]:
+        rs = store.version_state(version_id)
+        snapshot = ModelSnapshot(rs.claims, rs.exposures, rs.contract_metadata, list(rs.layers))
+        runs = store.version_results(version_id)
+        rows: list[dict] = []
+        frames = runs.get("experience", {}).get("outputs", {}).get("frames", {})
+        if "by_layer_year" in frames:
+            try:
+                rows = frame_from_payload(frames["by_layer_year"]).to_dict("records")
+            except ValueError:
+                rows = []
+        notes = {k: n.markdown for k, n in store.notes(version_id).items()}
+        return snapshot, rows, runs, notes
+
+    old, new = side(version_id_old), side(version_id_new)
+    return diff_snapshots(
+        old[0], new[0], old[1], new[1],
+        runs_old=old[2], runs_new=new[2], notes_old=old[3], notes_new=new[3],
+    )
+
+
+def load_project_version(state: WorkbenchState, version_id: int) -> list[str]:
+    """Restore a project version (a ``restore_version`` event: undoable, nothing deleted)
+    and show its saved results, model runs and notes. Returns unreadable-piece problems."""
+    assert state.project is not None
+    state.apply_project(lambda p: p.restore_version(version_id))
+    problems: list[str] = []
+    state.model_outputs = {}
+    for key, run in state.project.store.version_results(version_id).items():
+        try:
+            state.model_outputs[key] = ModelOutput.from_dict(run["outputs"])
+        except ValueError:
+            problems.append(f"Saved output of model {key!r} could not be read.")
+    state.stale_models = set()
+    state.results_stale = False
+    state.clear_last_run()
+    state.frozen_bundle = None
+    experience = state.model_outputs.get("experience")
+    if experience is not None and "by_layer_year" in experience.frames:
+        state.results = PricingResults(
+            by_layer_year=experience.frames["by_layer_year"],
+            exposures_by_year=experience.frames.get("exposures_by_year", pd.DataFrame()),
+        )
+    else:
+        state.results = None
+    saved = state.project.store.notes(version_id)
+    for key in sorted(saved.keys() | state.notes.keys()):
+        state.set_note(key, saved[key].markdown if key in saved else "")
+    state.project_version_id = version_id
+    return problems
 
 
 def notes_for_new_version(state: WorkbenchState) -> list[NoteRecord]:

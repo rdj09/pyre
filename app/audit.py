@@ -52,10 +52,13 @@ EXPOSURES_EDITABLE: frozenset[str] = frozenset(
 LAYERS_EDITABLE: frozenset[str] = frozenset(RILayer.field_names()) - {"layer_id"}
 # ``EditRecord.field`` for a layer added once layer edits are audited (Ruling L).
 ADDED_FIELD = "__added__"
+# ``EditRecord.field`` for a removed layer (project event log ``remove_layer``).
+REMOVED_FIELD = "__removed__"
 
 # Per-development-row columns; every other editable claims column is claim-level and is
 # repeated on every row of the claim (claims_from_frame reads only the first row).
 _CLAIMS_ROW_LEVEL = frozenset({"cumulative_paid", "cumulative_incurred"})
+CLAIMS_ROW_LEVEL = _CLAIMS_ROW_LEVEL
 _DATE_COLUMNS = frozenset(
     {
         "loss_date",
@@ -124,6 +127,9 @@ def _to_jsonable(value: Any) -> Any:
     if hasattr(value, "item") and not isinstance(value, (str, bytes)):  # numpy scalar
         return _to_jsonable(value.item())
     return value
+
+
+to_jsonable = _to_jsonable
 
 
 @dataclass(frozen=True)
@@ -244,6 +250,85 @@ def _normalise_current(column: str, value: Any) -> Any:
         return value
 
 
+def _write_cells(frame: pd.DataFrame, targets: list, column: str, coerced: Any) -> None:
+    """Write an already-coerced value into ``frame`` (in place) at the target labels."""
+    if frame[column].dtype != object and not isinstance(coerced, (float, bool)):
+        frame[column] = frame[column].astype(object)
+    for t in targets:
+        frame.at[t, column] = coerced
+
+
+def _key_mask(frame: pd.DataFrame, entity: str, record_key: str, column: str) -> pd.Series:
+    """Rows of ``frame`` a (record_key, column) cell covers (all rows of a claim for
+    claim-level claims columns)."""
+    if entity == "claims":
+        claim_id, month = record_key.rsplit("|", 1)
+        mask = frame["claim_id"].astype(str) == claim_id
+        if column in _CLAIMS_ROW_LEVEL:
+            mask &= frame["development_month"].astype(int) == int(month)
+        return mask
+    if entity == "exposures":
+        return frame["exposure_id"].astype(str) == record_key
+    raise KeyError(entity)
+
+
+def set_frame_value(
+    frame: pd.DataFrame, entity: str, record_key: str, column: str, value: Any
+) -> None:
+    """Write a stored (JSON-decoded) edit value into a claims/exposures frame, in place.
+
+    The value is coerced exactly as ``apply_*_edit`` coerces user input, so replaying a
+    stored edit reproduces the frame the live edit produced. ``KeyError`` when the column is
+    not editable or the record is missing; ``ValueError``/``TypeError`` for a bad value.
+    """
+    editable = CLAIMS_EDITABLE if entity == "claims" else EXPOSURES_EDITABLE
+    if column not in editable:
+        raise KeyError(column)
+    targets = list(frame.index[_key_mask(frame, entity, record_key, column)])
+    if not targets:
+        raise KeyError(f"{entity} record {record_key!r} not found")
+    _write_cells(frame, targets, column, _coerce_frame_value(column, value))
+
+
+def frame_cell_value(frame: pd.DataFrame, entity: str, record_key: str, column: str) -> Any:
+    """The JSON-able value of one claims/exposures cell (``None`` if the record is missing)."""
+    if column not in frame.columns:
+        return None
+    hit = frame[_key_mask(frame, entity, record_key, column)]
+    if hit.empty:
+        return None
+    raw = hit.iloc[0][column]
+    if column in CLAIMS_EDITABLE | EXPOSURES_EDITABLE:
+        raw = _normalise_current(column, raw)
+    return _to_jsonable(raw)
+
+
+def _record_id(entity: str, record: Any) -> str:
+    meta = record.claims_meta_data if entity == "claims" else record.exposure_meta
+    return str(meta.claim_id if entity == "claims" else meta.exposure_id)
+
+
+def rebuild_records(entity: str, frame: pd.DataFrame, base: Any, ids: Any) -> Any:
+    """``claims_from_frame(frame)`` / ``exposures_from_frame(frame)``, rebuilding only ``ids``.
+
+    ``base`` must be the collection built from ``frame`` before the records in ``ids`` were
+    edited (same records, same order): every other record is reused as is, so the result
+    equals a full rebuild at a fraction of its cost. Falls back to a full rebuild when
+    ``base`` does not line up with ``frame``. Raises what the rebuild raises.
+    """
+    id_column = "claim_id" if entity == "claims" else "exposure_id"
+    rebuild = claims_from_frame if entity == "claims" else exposures_from_frame
+    if base is None:
+        return rebuild(frame)
+    items = list(base)
+    frame_ids = frame[id_column].astype(str)
+    if [_record_id(entity, x) for x in items] != list(pd.unique(frame_ids)):
+        return rebuild(frame)
+    wanted = {str(i) for i in ids}
+    fresh = {_record_id(entity, x): x for x in rebuild(frame[frame_ids.isin(wanted)])}
+    return type(base)([fresh.get(_record_id(entity, x), x) for x in items])
+
+
 def _apply_frame_edit(
     frame: pd.DataFrame,
     row: int,
@@ -255,6 +340,7 @@ def _apply_frame_edit(
     key_of: Callable[[pd.DataFrame, Any], str],
     group_column: Optional[str],
     rebuild: Callable[[pd.DataFrame], Any],
+    current: Any = None,
 ) -> tuple[pd.DataFrame, Any, Optional[EditRecord]]:
     if column not in editable:
         raise KeyError(column)
@@ -273,12 +359,13 @@ def _apply_frame_edit(
         targets = list(new_frame.index[same_claim])
     else:
         targets = [label]
-    if new_frame[column].dtype != object and not isinstance(coerced, (float, bool)):
-        new_frame[column] = new_frame[column].astype(object)
-    for t in targets:
-        new_frame.at[t, column] = coerced
+    _write_cells(new_frame, targets, column, coerced)
 
-    rebuilt = rebuild(new_frame)  # raises on an invalid value; the input frame is untouched
+    if current is not None:  # only the edited record is rebuilt (same result, much faster)
+        record_id = str(new_frame.at[label, group_column or "exposure_id"])
+        rebuilt = rebuild_records(entity, new_frame, current, [record_id])
+    else:
+        rebuilt = rebuild(new_frame)  # raises on an invalid value; the input frame is untouched
     record = EditRecord(
         entity=entity,
         record_key=key_of(frame, label),
@@ -292,14 +379,15 @@ def _apply_frame_edit(
 
 
 def apply_claims_edit(
-    frame: pd.DataFrame, row: int, column: str, new_value: Any
+    frame: pd.DataFrame, row: int, column: str, new_value: Any, current: Optional[Claims] = None
 ) -> tuple[pd.DataFrame, Claims, Optional[EditRecord]]:
     """Edit one cell of the claims frame (positional ``row``).
 
     Claim-level columns are written to every row of that claim; ``cumulative_*`` only to the
     edited development row. Returns ``(new_frame, rebuilt_claims, record)``; ``record`` is
     ``None`` for a no-op. Raises ``KeyError`` for non-editable columns and ``ValueError`` /
-    ``TypeError`` for invalid values (the input frame is never modified).
+    ``TypeError`` for invalid values (the input frame is never modified). Pass the claims
+    built from ``frame`` as ``current`` to rebuild only the edited claim.
     """
     return _apply_frame_edit(
         frame,
@@ -311,11 +399,16 @@ def apply_claims_edit(
         key_of=lambda f, i: f"{f.at[i, 'claim_id']}|{int(f.at[i, 'development_month'])}",
         group_column="claim_id",
         rebuild=claims_from_frame,
+        current=current,
     )
 
 
 def apply_exposures_edit(
-    frame: pd.DataFrame, row: int, column: str, new_value: Any
+    frame: pd.DataFrame,
+    row: int,
+    column: str,
+    new_value: Any,
+    current: Optional[Exposures] = None,
 ) -> tuple[pd.DataFrame, Exposures, Optional[EditRecord]]:
     """Edit one cell of the exposures frame; same contract as ``apply_claims_edit``."""
     return _apply_frame_edit(
@@ -328,6 +421,7 @@ def apply_exposures_edit(
         key_of=lambda f, i: str(f.at[i, "exposure_id"]),
         group_column=None,
         rebuild=exposures_from_frame,
+        current=current,
     )
 
 
@@ -410,32 +504,47 @@ def _layers_lookup(layers: Any, key: str, field: str) -> Any:
     layer = next((lyr for lyr in layers if str(lyr.layer_id) == key), None)
     if layer is None:
         return None
-    if field == ADDED_FIELD:  # the whole added layer
+    if field in (ADDED_FIELD, REMOVED_FIELD):  # the whole added / removed layer
         return layer.to_dict()
     return getattr(layer, field)
+
+
+def _contract_lookup(metadata: Any, key: str, field: str) -> Any:
+    return metadata.to_dict().get(field)
+
+
+# Entity -> snapshot attribute holding its data.
+_SNAPSHOT_ATTR = {
+    "claims": "claims",
+    "exposures": "exposures",
+    "layers": "layers",
+    "contract": "contract_metadata",
+}
 
 
 def original_vs_current_rows(original: Any, current: Any, edit_log: Any) -> list[dict]:
     """One row per logged (entity, record_key, field): original vs current value as JSON text.
 
-    ``original`` / ``current`` are snapshots exposing ``claims``, ``exposures`` and ``layers``.
-    A record missing from a snapshot shows ``null``.
+    ``original`` / ``current`` are snapshots exposing ``claims``, ``exposures``, ``layers``
+    (and optionally ``contract_metadata``). A record missing from a snapshot shows ``null``;
+    records of other entities (e.g. model settings) are skipped.
     """
     lookups = {
         "claims": _claims_lookup,
         "exposures": _exposures_lookup,
         "layers": _layers_lookup,
+        "contract": _contract_lookup,
     }
     seen: set[tuple[str, str, str]] = set()
     rows: list[dict] = []
     for rec in edit_log:
         ident = (rec.entity, rec.record_key, rec.field)
-        if ident in seen:
+        if ident in seen or rec.entity not in lookups:
             continue
         seen.add(ident)
         values = []
         for snap in (original, current):
-            data = getattr(snap, rec.entity)
+            data = getattr(snap, _SNAPSHOT_ATTR[rec.entity], None)
             value = None if data is None else lookups[rec.entity](data, rec.record_key, rec.field)
             values.append(json.dumps(_to_jsonable(value)))
         rows.append(
