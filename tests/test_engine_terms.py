@@ -229,7 +229,7 @@ class TestRequiredPremiumClosedForm(unittest.TestCase):
     #   []         -> C = 0,   f = 0
     #   [80, 300]  -> R = 30 + 100 = 130 -> C = 130 (capacity 200), f = min(130, 100)/100 = 1.0
     # loss cost = (100 + 50 + 0 + 130) / 4 = 70; E[f] = (1 + 0.5 + 0 + 1) / 4 = 0.625
-    GROUND_UP = ([150.0], [100.0], [], [80.0, 300.0])
+    GROUND_UP: tuple[list[float], ...] = ([150.0], [100.0], [], [80.0, 300.0])
 
     def _sim(self, **assumptions):
         return Simulation.from_ground_up(
