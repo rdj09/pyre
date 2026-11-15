@@ -33,9 +33,10 @@ def bf_method(data: float, exposure: float, development_factor: float, a_priori:
 
 # Citation source: Lyons, G., Forster, W., Kedney, P., Warren, R., & Wilkinson, H. (n.d.). Claims Reserving Working Party Paper.
 # https://www.actuaries.org.uk/documents/claims-reserving-working-party-paper
-def cape_cod_method(data: float, exposure: float, development_factor: float, 
-                    trend_factors: List[float] = None, losses: List[float] = None, 
-                    development_factors: List[float] = None, exposures: List[float] = None) -> float:
+def cape_cod_method(data: float, exposure: float, development_factor: float,
+                    trend_factors: Optional[List[float]] = None, losses: Optional[List[float]] = None,
+                    development_factors: Optional[List[float]] = None,
+                    exposures: Optional[List[float]] = None) -> float:
     """
     Apply the Cape Cod method to project ultimate claims.
 
@@ -55,7 +56,7 @@ def cape_cod_method(data: float, exposure: float, development_factor: float,
         ValueError: If any of the required parameters for cape_cod_prior_algo are missing.
     """
     # If any of the required parameters for cape_cod_prior_algo are missing, raise an error
-    if not all([trend_factors, losses, development_factors, exposures]):
+    if not (trend_factors and losses and development_factors and exposures):
         raise ValueError("Cape Cod method requires trend_factors, losses, development_factors, and exposures")
 
     cape_cod_prior = cape_cod_prior_algo(
@@ -69,8 +70,10 @@ def cape_cod_method(data: float, exposure: float, development_factor: float,
     return bf_method(data, exposure, development_factor, a_priori=cape_cod_prior)
 
 def generalised_cape_cod_method(data: float, exposure: float, development_factor: float,
-                               trend_factors: List[float] = None, losses: List[float] = None,
-                               development_factors: List[float] = None, exposures: List[float] = None,
+                               trend_factors: Optional[List[float]] = None,
+                               losses: Optional[List[float]] = None,
+                               development_factors: Optional[List[float]] = None,
+                               exposures: Optional[List[float]] = None,
                                decay_factor: float = 0.0) -> float:
     """
     Apply the Generalised Cape Cod method to project ultimate claims.
@@ -92,7 +95,7 @@ def generalised_cape_cod_method(data: float, exposure: float, development_factor
         ValueError: If any of the required parameters for cape_cod_prior_algo are missing.
     """
     # If any of the required parameters for cape_cod_prior_algo are missing, raise an error
-    if not all([trend_factors, losses, development_factors, exposures]):
+    if not (trend_factors and losses and development_factors and exposures):
         raise ValueError("Generalised Cape Cod method requires trend_factors, losses, development_factors, and exposures")
 
     generalised_cape_cod_prior = cape_cod_prior_algo(
@@ -152,7 +155,7 @@ class ProjectionMethods(Enum):
     SIMPLE_CAPE_COD = auto()
     GENERALISED_CAPE_COD = auto()
 
-projection_methods_fn = {
+projection_methods_fn: Dict[ProjectionMethods, Callable[..., float]] = {
     ProjectionMethods.CHAINLADDER: chainladder_method,
     ProjectionMethods.BF: bf_method,
     ProjectionMethods.SIMPLE_CAPE_COD: cape_cod_method,
@@ -355,17 +358,36 @@ class BurnCostModel:
         Returns:
             Dict[int, float]: Mapping of modelling year to calculated burn cost.
         """
-        burn_costs = {}
+        burn_costs: Dict[int, float] = {}
+        # Read each aggregate once: they are cached on the model data, but even a cache
+        # lookup per year (and per year again inside the Cape Cod prior) is wasted work.
+        all_claims = self._data.aggregate_subject_contract_claims
+        if self._layer_id not in all_claims:
+            return burn_costs
+        layer_claims = all_claims[self._layer_id]
+        aggregate_exposures = self._data.aggregate_exposures
+
+        # The Cape Cod prior's inputs are the same for every year: collect them once.
+        trend_factors: List[float] = []
+        losses: List[float] = []
+        dev_factors: List[float] = []
+        exposures_list: List[float] = []
+        for yr in self._modelling_years:
+            if yr in layer_claims and yr in aggregate_exposures:
+                trend_factors.append(1.0)  # Default trend factor, could be replaced with actual trend factors
+                losses.append(layer_claims[yr].get("latest_incurred", 0.0))
+                dev_factors.append(self._development_pattern.get(yr, 1.0))
+                exposures_list.append(aggregate_exposures[yr].get("earned", 0.0))
+        decay_factor = 0.0  # Default decay factor, could be a parameter of the model
+
         for year in self._modelling_years:
             # Skip years that don't have data in the aggregate claims or exposures
-            if (self._layer_id not in self._data.aggregate_subject_contract_claims or
-                year not in self._data.aggregate_subject_contract_claims[self._layer_id] or
-                year not in self._data.aggregate_exposures):
+            if year not in layer_claims or year not in aggregate_exposures:
                 continue
 
             # Get claims and exposures data for the year
-            claims_data = self._data.aggregate_subject_contract_claims[self._layer_id][year]
-            exposures_data = self._data.aggregate_exposures[year]
+            claims_data = layer_claims[year]
+            exposures_data = aggregate_exposures[year]
 
             # Get the latest incurred claims amount
             latest_incurred = claims_data.get("latest_incurred", 0.0)
@@ -382,48 +404,28 @@ class BurnCostModel:
             dev_factor = self._development_pattern.get(year, 1.0)
             a_priori_value = self._a_priori.get(year, 0.0)
 
-            # Apply the projection method
-            projection_fn = projection_methods_fn.get(method)
+            # Apply the projection method (an unknown method falls back to chain ladder below)
             try:
+                projection_fn = projection_methods_fn[method]
                 if method == ProjectionMethods.CHAINLADDER:
                     ultimate_claims = projection_fn(latest_incurred, dev_factor)
-                elif method in [ProjectionMethods.SIMPLE_CAPE_COD, ProjectionMethods.GENERALISED_CAPE_COD]:
-                    # Collect data for all years to calculate the Cape Cod prior
-                    trend_factors = []
-                    losses = []
-                    dev_factors = []
-                    exposures_list = []
-
-                    for yr in self._modelling_years:
-                        if (yr in self._data.aggregate_subject_contract_claims.get(self._layer_id, {}) and 
-                            yr in self._data.aggregate_exposures):
-                            yr_claims = self._data.aggregate_subject_contract_claims[self._layer_id][yr]
-                            yr_exposures = self._data.aggregate_exposures[yr]
-
-                            trend_factors.append(1.0)  # Default trend factor, could be replaced with actual trend factors
-                            losses.append(yr_claims.get("latest_incurred", 0.0))
-                            dev_factors.append(self._development_pattern.get(yr, 1.0))
-                            exposures_list.append(yr_exposures.get("earned", 0.0))
-
-                    decay_factor = 0.0  # Default decay factor, could be a parameter of the model
-
-                    if method == ProjectionMethods.SIMPLE_CAPE_COD:
-                        ultimate_claims = projection_fn(
-                            latest_incurred, earned_exposure, dev_factor,
-                            trend_factors, losses, dev_factors, exposures_list
-                        )
-                    else:  # GENERALISED_CAPE_COD
-                        ultimate_claims = projection_fn(
-                            latest_incurred, earned_exposure, dev_factor,
-                            trend_factors, losses, dev_factors, exposures_list, decay_factor
-                        )
+                elif method == ProjectionMethods.SIMPLE_CAPE_COD:
+                    ultimate_claims = projection_fn(
+                        latest_incurred, earned_exposure, dev_factor,
+                        trend_factors, losses, dev_factors, exposures_list
+                    )
+                elif method == ProjectionMethods.GENERALISED_CAPE_COD:
+                    ultimate_claims = projection_fn(
+                        latest_incurred, earned_exposure, dev_factor,
+                        trend_factors, losses, dev_factors, exposures_list, decay_factor
+                    )
                 else:  # BF
                     ultimate_claims = projection_fn(latest_incurred, earned_exposure, dev_factor, a_priori_value)
 
                 # Calculate burn cost as ultimate claims divided by earned exposure
                 burn_costs[year] = ultimate_claims / earned_exposure if earned_exposure > 0 else 0.0
 
-            except Exception as e:
+            except Exception:
                 # If there's an error, use the chainladder method as fallback
                 ultimate_claims = chainladder_method(latest_incurred, dev_factor)
                 burn_costs[year] = ultimate_claims / earned_exposure if earned_exposure > 0 else 0.0
