@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 import pandas as pd
 
@@ -18,6 +18,9 @@ from app.frames import claims_to_frame, exposures_to_frame
 from app.models_service import DEFAULT_SETTINGS, ModelOutput
 from app.notes import NoteRecord
 from app.service import PricingResults
+
+if TYPE_CHECKING:  # pragma: no cover
+    from app.project.session import ProjectSession
 from pyre import (
     Claims,
     ExperienceModelData,
@@ -59,14 +62,123 @@ class WorkbenchState:
     # loaded version (the baseline unsaved edits are measured against).
     notes: dict[str, str] = field(default_factory=dict)
     notes_baseline: dict[str, NoteRecord] = field(default_factory=dict)
+    # The open project (``app.project``): when set it is the source of truth -- every
+    # input change, setting change and note is committed to its ``project.db`` first and
+    # the fields above are then derived from its replayed event log (``sync_from_project``).
+    # ``None`` keeps the in-memory session of the legacy workbench (``app.db`` versions).
+    project: Optional["ProjectSession"] = None
+    # The project version last saved or restored (``loaded_version_id`` stays the legacy
+    # ``data/workbench.db`` id, so legacy-only buttons never see a project id).
+    project_version_id: Optional[int] = None
+
+    # -- project mode --------------------------------------------------------------------
+
+    def open_project(self, session: "ProjectSession") -> None:
+        """Make ``session`` the source of truth; everything from the previous session goes.
+
+        Inputs, settings and working notes come from the project; results and model runs
+        start empty (restore a version to see its saved results).
+        """
+        if self.project is not None and self.project is not session:
+            self.project.close()
+        self.project = session
+        self.project_version_id = None
+        self.loaded_version_id = None
+        self.results = None
+        self.results_stale = False
+        self.clear_last_run()
+        self.model_outputs = {}
+        self.stale_models = set()
+        self.frozen_bundle = None
+        self.view_state = {}
+        self.model_settings = {}
+        self.sync_from_project()
+        self.notes_baseline = dict(session.working_notes())
+        self.notes = {key: note.markdown for key, note in self.notes_baseline.items()}
+
+    def close_project(self) -> None:
+        """Close the project; the data stays on screen as an unsaved in-memory session."""
+        if self.project is not None:
+            self.project.close()
+        self.project = None
+        self.project_version_id = None
+
+    def sync_from_project(self) -> None:
+        """Copy the project's replayed state (current + original data, settings and the
+        active edits as ``edit_log``) into this state."""
+        assert self.project is not None
+        rs = self.project.state
+        self.claims, self.claims_frame = rs.claims, rs.claims_frame
+        self.exposures, self.exposures_frame = rs.exposures, rs.exposures_frame
+        self.original_claims, self.original_exposures = rs.original_claims, rs.original_exposures
+        self.contract_metadata = rs.contract_metadata
+        self.layers = list(rs.layers)
+        self.original_layers = list(rs.original_layers)
+        self.model_settings = {
+            key: {**DEFAULT_SETTINGS[key](), **values} if key in DEFAULT_SETTINGS else dict(values)
+            for key, values in rs.settings.items()
+        }
+        self.edit_log = rs.edit_records()
+
+    def apply_project(
+        self, command: Callable[["ProjectSession"], Any], *, inputs_changed: bool = True
+    ) -> Any:
+        """Run a project command (it validates and commits first), then follow it here.
+
+        A command that changed nothing (``None`` / ``[]``) leaves the state untouched.
+        Raises what the command raises (``EditRejected`` and the ``apply_*_edit`` errors).
+        """
+        assert self.project is not None
+        result = command(self.project)
+        if result:
+            self.sync_from_project()
+            if inputs_changed:
+                self.mark_inputs_changed()
+        return result
+
+    def update_model_settings(self, model_key: str, values: Mapping[str, Any]) -> None:
+        """Change a model's settings (committed as ``setting`` events in project mode)."""
+        if self.project is None:
+            self.settings_for(model_key).update(values)
+            return
+        baseline = dict(self.settings_for(model_key))
+        self.apply_project(
+            lambda p: p.update_settings(model_key, values, baseline), inputs_changed=False
+        )
+
+    def set_note(self, section_key: str, text: str) -> Optional[NoteRecord]:
+        """Change a working note; in project mode it is committed (and so saved) first."""
+        if self.project is not None:
+            record = self.project.save_note(section_key, text)
+            if record is not None:
+                self.notes_baseline[section_key] = record
+        else:
+            record = None
+        self.notes[section_key] = text
+        return record
+
+    # -- loading and reverting -----------------------------------------------------------
 
     def set_loaded_data(
-        self, claims: Optional[Claims] = None, exposures: Optional[Exposures] = None
+        self,
+        claims: Optional[Claims] = None,
+        exposures: Optional[Exposures] = None,
+        source: str = "loaded",
     ) -> None:
         """Set working copy, original and frame for the entities passed; clear their log.
 
         The original is the same loaded object: edits rebuild new objects, never mutate it.
+        In project mode the data is stored as new originals (``load_dataset`` events) first.
         """
+        if self.project is not None:
+            items = [
+                (entity, data, source)
+                for entity, data in (("claims", claims), ("exposures", exposures))
+                if data is not None
+            ]
+            if items:
+                self.apply_project(lambda p: p.load_many(items), inputs_changed=False)
+            return
         if claims is not None:
             self.claims = claims
             self.original_claims = claims
@@ -81,8 +193,13 @@ class WorkbenchState:
     def revert_all_edits(self) -> None:
         """Restore working copies from the originals; clear the log of the restored entities.
 
-        An entity with no original cannot be reverted, so its log entries are kept.
+        An entity with no original cannot be reverted, so its log entries are kept. In project
+        mode this is a ``revert_all`` event (undoable; model settings revert too).
         """
+        if self.project is not None:
+            self.apply_project(lambda p: p.revert_all(), inputs_changed=False)
+            self.mark_inputs_changed()
+            return
         restored: set[str] = set()
         if self.original_claims is not None:
             self.claims = self.original_claims

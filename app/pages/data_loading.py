@@ -16,6 +16,7 @@ from app.audit import (
     apply_claims_edit,
     apply_exposures_edit,
 )
+from app.project.store import ProjectError
 from app.service import (
     CLAIMS_REQUIRED_COLUMNS,
     EXPOSURES_REQUIRED_COLUMNS,
@@ -30,7 +31,7 @@ DEMO_CLAIMS_CSV = DEMO_DIR / "claims_demo.csv"
 DEMO_EXPOSURES_CSV = DEMO_DIR / "exposures_demo.csv"
 
 
-_REJECTED = (KeyError, ValueError, TypeError, IndexError)
+_REJECTED = (KeyError, ValueError, TypeError, IndexError, ProjectError)
 
 
 def _out_of_sync(frame: pd.DataFrame, row: int, column: str, old) -> bool:
@@ -54,6 +55,17 @@ def _out_of_sync(frame: pd.DataFrame, row: int, column: str, old) -> bool:
     return old_f != current
 
 
+def _project_cell_edit(
+    state: WorkbenchState, entity: str, row: int, column: str, value
+) -> Optional[str]:
+    """Project mode: validate, commit the ``set`` event to project.db, then update state."""
+    try:
+        state.apply_project(lambda p: p.set_cell(entity, row, column, value))
+    except _REJECTED as exc:
+        return f"Edit rejected: {exc}"
+    return None
+
+
 def _handle_claims_edit(
     state: WorkbenchState, row: int, column: str, value, old=None
 ) -> Optional[str]:
@@ -62,6 +74,8 @@ def _handle_claims_edit(
         return "Edit rejected: no claims loaded"
     if _out_of_sync(state.claims_frame, row, column, old):
         return "Edit rejected: the table was out of date; it has been refreshed"
+    if state.project is not None:
+        return _project_cell_edit(state, "claims", row, column, value)
     try:
         new_frame, claims, record = apply_claims_edit(state.claims_frame, row, column, value)
     except _REJECTED as exc:
@@ -82,6 +96,8 @@ def _handle_exposures_edit(
         return "Edit rejected: no exposures loaded"
     if _out_of_sync(state.exposures_frame, row, column, old):
         return "Edit rejected: the table was out of date; it has been refreshed"
+    if state.project is not None:
+        return _project_cell_edit(state, "exposures", row, column, value)
     try:
         new_frame, exposures, record = apply_exposures_edit(
             state.exposures_frame, row, column, value
@@ -109,6 +125,7 @@ def build_data_loading_page(
     state: WorkbenchState, on_edit: Optional[Callable[..., None]] = None
 ) -> pn.Column:
     # Data seeded directly onto the state (no frame yet) becomes the editing baseline.
+    # (In project mode the frames always come from the project's replay.)
     if state.claims is not None and state.claims_frame is None:
         state.set_loaded_data(claims=state.claims)
     if state.exposures is not None and state.exposures_frame is None:
@@ -182,8 +199,11 @@ def build_data_loading_page(
         if claims_file.value is None:
             return
         try:
-            state.set_loaded_data(claims=parse_claims_csv(io.BytesIO(claims_file.value)))
-        except ValueError as exc:
+            state.set_loaded_data(
+                claims=parse_claims_csv(io.BytesIO(claims_file.value)),
+                source=f"upload: {claims_file.filename or 'claims.csv'}",
+            )
+        except (ValueError, ProjectError) as exc:
             status.object = f"Failed to load claims CSV: {exc}"
             status.alert_type = "danger"
             return
@@ -193,8 +213,11 @@ def build_data_loading_page(
         if exposures_file.value is None:
             return
         try:
-            state.set_loaded_data(exposures=parse_exposures_csv(io.BytesIO(exposures_file.value)))
-        except ValueError as exc:
+            state.set_loaded_data(
+                exposures=parse_exposures_csv(io.BytesIO(exposures_file.value)),
+                source=f"upload: {exposures_file.filename or 'exposures.csv'}",
+            )
+        except (ValueError, ProjectError) as exc:
             status.object = f"Failed to load exposures CSV: {exc}"
             status.alert_type = "danger"
             return
@@ -205,8 +228,9 @@ def build_data_loading_page(
             state.set_loaded_data(
                 claims=parse_claims_csv(DEMO_CLAIMS_CSV),
                 exposures=parse_exposures_csv(DEMO_EXPOSURES_CSV),
+                source="demo data",
             )
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, FileNotFoundError, ProjectError) as exc:
             status.object = f"Failed to load demo data: {exc}"
             status.alert_type = "danger"
             return

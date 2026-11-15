@@ -169,15 +169,21 @@ def build_model_page(
             )
             status.alert_type, status.visible = "danger", True
             return
-        for key, widget in widgets.items():
-            settings[key] = list(widget.value) if isinstance(widget.value, list) else widget.value
+        values = {
+            key: list(widget.value) if isinstance(widget.value, list) else widget.value
+            for key, widget in widgets.items()
+        }
         if year_table is not None:
-            _read_year_table(year_table.value, settings)
+            merged = {**state.settings_for(model_key), **values}
+            _read_year_table(year_table.value, merged)
+            values.update({key: merged[key] for key in YEAR_MAPS})
+        # Committed as model-setting changes first when a project is open.
+        state.update_model_settings(model_key, values)
         assert state.claims is not None and state.exposures is not None  # is_ready_to_price
         data = ExperienceModelData(
             claims=state.claims, exposures=state.exposures, ri_contract=state.build_contract()
         )
-        output: ModelOutput = run_model(model_key, settings, data)
+        output: ModelOutput = run_model(model_key, state.settings_for(model_key), data)
         state.record_model_run(model_key, output)
         output_slot[:] = _output_view(state, model_key)
         failed = not output.headline

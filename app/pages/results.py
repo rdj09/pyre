@@ -22,7 +22,12 @@ from app.db import (
 from app.diagnostics import results_summary
 from app.models_service import MODEL_TITLES, experience_output
 from app.pages.notes import build_notes_editor
-from app.persistence import recompute_saved, save_kwargs, write_recompute
+from app.persistence import (
+    recompute_saved,
+    save_kwargs,
+    save_project_version,
+    write_recompute,
+)
 from app.service import run_pricing
 from app.state import STALE_TEXT, WorkbenchState
 from app.tables import make_table
@@ -200,7 +205,8 @@ def build_results_page(
     if state.results is not None:
         results_table.value = state.results.by_layer_year
         exposures_table.value = state.results.exposures_by_year
-        status.object = f"Showing cached results for loaded version #{state.loaded_version_id}."
+        shown = state.loaded_version_id if state.project is None else state.project_version_id
+        status.object = f"Showing cached results for loaded version #{shown}."
         status.alert_type = "success"
     summary_slot = pn.Row(_summary_strip(state))
     if state.results_stale:
@@ -337,6 +343,20 @@ def build_results_page(
             on_run()
 
     def _on_save_version(_event):
+        if state.project is not None:
+            # Project mode: a checkpoint of the project's event log (app.project).
+            saved = save_project_version(state, version_label_input.value)
+            if isinstance(saved, str):
+                status.object, status.alert_type = saved, "warning"
+                return
+            status.object = f"Saved version #{saved} in project {state.project.name}."
+            status.alert_type = "success"
+            if state.project.last_export_error:
+                status.object += f" ({state.project.last_export_error})"
+                status.alert_type = "warning"
+            if on_save is not None:
+                on_save()
+            return
         result = _save_current(state, version_label_input.value)
         if isinstance(result, str):
             status.object = result

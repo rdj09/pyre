@@ -9,24 +9,45 @@ registers the running script under a module name derived from its filename
 breaking `from app.pages import ...` et al.
 """
 
+from collections.abc import Callable
+from typing import Optional
+
 import panel as pn
 
 from app.db import DB_PATH, init_db
+from app.pages.changes import build_changes_page
 from app.pages.compare import build_compare_page
 from app.pages.contract_config import build_contract_config_page
 from app.pages.data_loading import build_data_loading_page
 from app.pages.diagnostics import build_diagnostics_page
 from app.pages.model_library import build_model_library_page
 from app.pages.models import build_models_page
+from app.pages.project import build_project_bar, open_startup_project
 from app.pages.results import build_results_page
 from app.state import WorkbenchState
 from app.theme import branded_template
 
 pn.extension("tabulator")
 
+TAB_TITLES = [
+    "1. Load data", "2. Configure contract", "3. Run pricing", "4. Saved Models",
+    "5. Compare", "6. Diagnostics", "7. Rating models", "8. Changes",
+]
 
-def build_tabs(state: WorkbenchState) -> pn.Tabs:
-    """Build the seven workbench tabs and wire their rebuild callbacks."""
+
+def _wire(
+    state: WorkbenchState, after_change: Optional[Callable[[], None]] = None
+) -> tuple[pn.Tabs, Callable[[], None]]:
+    """Build the eight workbench tabs and wire their rebuild callbacks.
+
+    Returns the tabs and a function rebuilding all of them (for changes made outside any
+    tab: opening a project, Undo/Redo). ``after_change`` runs after every recorded change,
+    so the project bar can refresh its Undo/Redo buttons.
+    """
+
+    def _changed():
+        if after_change is not None:
+            after_change()
 
     # Forward-reference closures: each of these is only *called* later (after
     # `tabs` exists below), never at definition time, so it's safe for them to
@@ -42,32 +63,47 @@ def build_tabs(state: WorkbenchState) -> pn.Tabs:
 
     def _build_editable_tabs():
         return [
-            ("1. Load data", _data_page()),
-            ("2. Configure contract", _contract_page()),
-            ("3. Run pricing", _results_page()),
+            (TAB_TITLES[0], _data_page()),
+            (TAB_TITLES[1], _contract_page()),
+            (TAB_TITLES[2], _results_page()),
         ]
+
+    def _library_page():
+        return build_model_library_page(state, on_load=_on_load, on_change=_refresh_catalog_tabs)
 
     def _diagnostics_page():
         return build_diagnostics_page(state, on_refresh=_on_diagnostics_refresh)
 
     def _models_page():
-        return build_models_page(state, on_run=_rebuild_diagnostics)
+        return build_models_page(state, on_run=_on_model_run)
+
+    def _changes_page():
+        return build_changes_page(state, on_change=_on_changes_tab_change)
 
     def _rebuild_diagnostics():
-        tabs[5] = ("6. Diagnostics", _diagnostics_page())
+        tabs[5] = (TAB_TITLES[5], _diagnostics_page())
 
     def _rebuild_models():
-        tabs[6] = ("7. Rating models", _models_page())
+        tabs[6] = (TAB_TITLES[6], _models_page())
+
+    def _rebuild_changes():
+        tabs[7] = (TAB_TITLES[7], _changes_page())
+
+    def _on_model_run():
+        # A run can record model-setting changes (project mode): the Changes tab follows.
+        _rebuild_diagnostics()
+        _rebuild_changes()
+        _changed()
 
     def _on_diagnostics_refresh():
         # Refresh / Update saved charts on tab 6 replace model runs and notes: the
         # pages showing them (results notes, rating models) must follow. Tab 6
         # re-renders itself.
-        tabs[2] = ("3. Run pricing", _results_page())
+        tabs[2] = (TAB_TITLES[2], _results_page())
         _rebuild_models()
 
     def _rebuild_results_and_diagnostics():
-        tabs[2] = ("3. Run pricing", _results_page())
+        tabs[2] = (TAB_TITLES[2], _results_page())
         _rebuild_diagnostics()
         _rebuild_models()  # input edits flag model runs stale
 
@@ -76,11 +112,23 @@ def build_tabs(state: WorkbenchState) -> pn.Tabs:
     def _on_data_edit(reverted: bool = False):
         if reverted:
             # A revert can change the layers, so the contract tab must follow.
-            tabs[1] = ("2. Configure contract", _contract_page())
+            tabs[1] = (TAB_TITLES[1], _contract_page())
         _rebuild_results_and_diagnostics()
+        _rebuild_changes()
+        _changed()
 
     def _on_contract_edit(reverted: bool = False):
         _rebuild_results_and_diagnostics()
+        _rebuild_changes()
+        _changed()
+
+    def _on_changes_tab_change():
+        # A revert from the Changes tab (which refreshes itself) touches any input.
+        for i, pair in enumerate(_build_editable_tabs()):
+            tabs[i] = pair
+        _rebuild_diagnostics()
+        _rebuild_models()
+        _changed()
 
     def _on_load():
         new_tabs = _build_editable_tabs()
@@ -88,35 +136,55 @@ def build_tabs(state: WorkbenchState) -> pn.Tabs:
             tabs[i] = pair
         _rebuild_diagnostics()
         _rebuild_models()
+        _rebuild_changes()
+        _changed()
 
     def _refresh_catalog_tabs():
         # Saving a version (tab 2), or Copying/Deleting one (tab 3 itself),
         # changes the set of saved versions -- rebuild both the Saved Models
         # catalog/picker and the Compare picker so neither keeps showing
         # stale (session-start, or pre-change) options.
-        tabs[3] = (
-            "4. Saved Models",
-            build_model_library_page(state, on_load=_on_load, on_change=_refresh_catalog_tabs),
-        )
-        tabs[4] = ("5. Compare", build_compare_page(state))
+        tabs[3] = (TAB_TITLES[3], _library_page())
+        tabs[4] = (TAB_TITLES[4], build_compare_page(state))
+        _changed()
+
+    def _reload_all():
+        _on_load()
+        tabs[3] = (TAB_TITLES[3], _library_page())
+        tabs[4] = (TAB_TITLES[4], build_compare_page(state))
 
     tabs = pn.Tabs(*_build_editable_tabs())
-    tabs.append(
-        (
-            "4. Saved Models",
-            build_model_library_page(state, on_load=_on_load, on_change=_refresh_catalog_tabs),
-        )
-    )
-    tabs.append(("5. Compare", build_compare_page(state)))
-    tabs.append(("6. Diagnostics", _diagnostics_page()))
-    tabs.append(("7. Rating models", _models_page()))
-    return tabs
+    tabs.append((TAB_TITLES[3], _library_page()))
+    tabs.append((TAB_TITLES[4], build_compare_page(state)))
+    tabs.append((TAB_TITLES[5], _diagnostics_page()))
+    tabs.append((TAB_TITLES[6], _models_page()))
+    tabs.append((TAB_TITLES[7], _changes_page()))
+    return tabs, _reload_all
+
+
+def build_tabs(state: WorkbenchState) -> pn.Tabs:
+    """The workbench tabs alone (no project bar)."""
+    return _wire(state)[0]
+
+
+def build_workbench(state: WorkbenchState, startup_message: Optional[str] = None) -> pn.Column:
+    """Project bar (which project, Undo/Redo, project picker) above the tabs."""
+    bars: list = []
+    tabs, reload_all = _wire(state, after_change=lambda: bars[0].refresh() if bars else None)
+
+    def _on_bar_change():
+        reload_all()
+
+    bar = build_project_bar(state, on_change=_on_bar_change, startup_message=startup_message)
+    bars.append(bar)
+    return pn.Column(bar.view, tabs, sizing_mode="stretch_width")
 
 
 def build_app() -> pn.template.BootstrapTemplate:
     state = WorkbenchState()
     init_db(DB_PATH)
-    return branded_template(build_tabs(state))
+    message = open_startup_project(state)  # the most recently used project, if any
+    return branded_template(build_workbench(state, startup_message=message))
 
 
 if pn.state.curdoc is not None:  # served by `panel serve`; skipped on a plain import
