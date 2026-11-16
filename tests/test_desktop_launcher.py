@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -71,7 +72,7 @@ class TestParseArgs(unittest.TestCase):
         self.assertEqual(options, launcher.Options(Path("Acme.freyja"), True, 8123))
 
     def test_bad_port(self):
-        with contextlib.redirect_stderr(open(os.devnull, "w")), self.assertRaises(SystemExit):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             launcher.parse_args(["--port", "70000"])
 
     def test_python_m_desktop_help(self):
@@ -186,7 +187,7 @@ class TestSessionTracker(unittest.TestCase):
                                       is_alive=lambda: True)
         tracker.opened()
         threading.Timer(0.2, tracker.closed).start()
-        with contextlib.redirect_stdout(open(os.devnull, "w")):
+        with contextlib.redirect_stdout(io.StringIO()):
             launcher.wait_until_closed(server, poll=0.05)  # returns: last tab closed
             server.is_alive = lambda: False
             tracker.opened()
@@ -278,7 +279,9 @@ class TestPrepareProcess(unittest.TestCase):
         self.assertEqual(launcher.LEGACY_DB_ENV, app.db.LEGACY_DB_ENV)
         with tempfile.TemporaryDirectory() as home:
             env = {k: v for k, v in os.environ.items() if k != launcher.LEGACY_DB_ENV}
-            env.update({recent.CONFIG_ENV: home, "PYTHONPATH": os.pathsep.join(["src", "."])})
+            # the child imports exactly what this process does (src/ or an installed wheel)
+            path = os.pathsep.join(str(Path(entry).resolve()) for entry in sys.path if entry)
+            env.update({recent.CONFIG_ENV: home, "PYTHONPATH": path})
             out = subprocess.run(
                 [sys.executable, "-c",
                  "from desktop import launcher; launcher.prepare_process(frozen=True); "
@@ -339,6 +342,25 @@ class TestServer(unittest.TestCase):
             self.assertEqual(lock["pid"], os.getpid())
             server.stop()
             self.assertFalse((folder / LOCK_NAME).exists())
+
+
+class TestPackaging(unittest.TestCase):
+    """The build files stay in step with the tree (the build itself runs on Windows)."""
+
+    def test_spec_is_valid_python_naming_existing_files(self):
+        spec = (REPO / "desktop" / "freyja.spec").read_text(encoding="utf-8")
+        compile(spec, "freyja.spec", "exec")
+        for folder in re.findall(r'ROOT / "([^"]+)" / "([^"]+)"', spec):
+            self.assertTrue((REPO.joinpath(*folder)).exists(), folder)
+        self.assertIn('"pyre._core"', spec)
+
+    def test_desktop_extra_and_build_script(self):
+        pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertRegex(pyproject, r'\ndesktop = \[\s*"pywebview>=5",?\s*\]')
+        script = (REPO / "desktop" / "build_windows.ps1").read_text(encoding="utf-8")
+        for step in ("maturin", "[panel,excel,curve-fitting,desktop]", "pytest",
+                     "desktop\\freyja.spec"):
+            self.assertIn(step, script)
 
 
 class TestMain(unittest.TestCase):
