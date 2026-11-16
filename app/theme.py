@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import panel as pn
+from bokeh.settings import settings as bokeh_settings
 from panel.theme import Bootstrap
 from panel.theme.base import Inherit
 from panel.viewable import Viewable
@@ -27,6 +28,20 @@ LEGAL_LINE = (
     "Freyja Consulting Ltd · Registered in England and Wales · Company No. 16939328 · "
     "Registered office: 320 Firecrest Court, Warrington, WA1 1RG"
 )
+
+
+def use_local_resources() -> None:
+    """Serve every JS/CSS file the page loads from this server, never a CDN (offline, R2).
+
+    Bokeh's resource mode decides where BokehJS *and* every Panel resource (Panel's own
+    bundle, Bootstrap, Font Awesome, Tabulator, the theme CSS) are loaded from: in "server"
+    mode Panel rewrites them all to its bundled copies under ``static/``. "server" is the
+    default for a served app, but ``BOKEH_RESOURCES=cdn`` in the environment (or a Bokeh
+    config file) would switch the page to cdn.bokeh.org / cdn.holoviz.org; a user-set value
+    outranks both. Fonts and brand assets are self-hosted under ``app/assets/``.
+    ``tests/test_offline.py`` fetches the served page and everything it references.
+    """
+    bokeh_settings.resources.set_value("server")
 
 
 class FreyjaDesign(Bootstrap):

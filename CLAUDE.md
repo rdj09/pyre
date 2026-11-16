@@ -37,6 +37,8 @@ pip install -e ".[excel]"       # install with headless Excel (.xlsx) read/write
 pip install -e ".[curve-fitting]" # install with curve-fitting deps (numpy/scipy/pandas/matplotlib)
 pip install -e ".[panel,excel]" # same, plus the workbench's "Export to Excel" button
 hatch run panel:serve           # serve app/main.py at localhost (panel serve, --show --autoreload)
+python -m desktop               # desktop window (needs the desktop extra: pywebview); --browser, --project PATH, --port N
+hatch run desktop:build         # PyInstaller one-folder build (desktop/freyja.spec); on Windows: desktop/build_windows.ps1
 ```
 
 ## Architecture
@@ -80,9 +82,10 @@ Commands above). Layout:
 | `app/pages/diagnostics.py` + `charts.py` | "6. Diagnostics": four card groups of hvPlot charts drawn from `state.chart_bundle()`, widgets persisted via `state.set_view`; Refresh from database / Recompute from saved inputs re-render the page's own body. Needs `hvplot` (in the `panel` extra). |
 | `app/pages/models.py` / `notes.py` | "7. Rating models" tab (settings form generated from `DEFAULT_SETTINGS`); shared Markdown notes editor — takes the calling page's `DB_PATH`, so tests patching `app.pages.<page>.DB_PATH` cover it. |
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). **Not** `app.py` — Bokeh's script loader would register it as module `app`, shadowing the `app` package. |
-| `app/theme.py` | Freyja branding (Panel-only — design, header/footer, favicon, dark-mode toggle). Colours/type only from `app/assets/freyja.css`. |
+| `app/theme.py` | Freyja branding (Panel-only — design, header/footer, favicon, dark-mode toggle). Colours/type only from `app/assets/freyja.css`. `use_local_resources()` (called in `app/main.py`) pins Bokeh's resource mode to `server`: every JS/CSS asset from the app's own server, no CDN (offline; `tests/test_offline.py`). |
 | `app/assets/` | Brand SVGs/woff2, `freyja.css` (light + dark palette via `:host-context(.freyja-dark)`), `freyja-page.css` (document-level CSS), `theme-init.js` (dark-mode toggle — loaded via `pn.config.js_files`, **not** inlined in an HTML pane: Panel renders panes via `innerHTML`, which never executes `<script>` tags). Regenerate via `hatch run brand:build`; only the SVGs are diffed (woff2 subsetting order isn't deterministic). |
 | `run_app.py` | Top-level launcher (`python run_app.py`); serves `app/assets/` at `./assets`. |
+| `desktop/` (top-level) | Desktop shell (may import Panel/pywebview). `launcher.py` (`python -m desktop`): `prepare_process` (frozen: legacy DB → `~/.freyja/` via `FREYJA_LEGACY_DB`), `prepare_project` (one instance per project via `project.lock`; becomes the startup project), `start_server` (Panel thread on 127.0.0.1), `choose_backend`/`run_window` (pywebview, else browser). Stopping the server ends the sessions → projects closed → lock released. `freyja.spec` (PyInstaller one-folder), `build_windows.ps1`, `README.md`. |
 | `scripts/build_brand_assets.py` | Regenerates `app/assets/` from the Freyja brand guide. Run via `hatch run brand:build`. |
 | `examples/panel_demo/` | Bundled demo CSVs loaded by the "Load demo data" button. |
 
@@ -171,6 +174,7 @@ raised under the other import path. Write new code/tests against `pyre.*`.
 ## Important Notes
 
 - Workbench audit invariants: every input change (cell edit, revert, CSV upload, demo load, add/remove layer, save contract metadata) goes through `WorkbenchState.mark_inputs_changed()` then the page's `on_edit`; with a project open the change is first committed via `state.apply_project(lambda p: p.<command>(...))` (never mutate state inputs directly; settings via `update_model_settings`, notes via `set_note`); Tabulator tables must get a `.copy()` of state frames (Panel writes browser edits into `table.value` in place before `on_edit` fires); test edits via `tests/tabulator_edit.py`, not `_on_edit_callbacks`.
+- Offline (R2): never give a Panel widget a named icon (`icon="..."` loads the Tabler font from a CDN; use an SVG icon) or any CDN-only extension; `tests/test_offline.py` fails on any non-local load.
 - Subclassing the Rust classes: `super().__init__(...)` works (no-op `__init__`); subclass-only extra ctor args go after all base positional args or by keyword — see `src/pyre/_core.pyi` docstring.
 - `models/Experience/frequency_severity.py`: class is `SeverityFit` (was `severity_fit`).
 - Relative imports within `pyre` package — always use `from ..enums import X` style, not absolute `from pyre.enums import X`, inside `src/pyre/`.

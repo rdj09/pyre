@@ -1,0 +1,65 @@
+# Freyja desktop app
+
+The Treaty Pricing Workbench as a desktop application: a window (pywebview) showing the
+Panel workbench, which runs inside the same process on `127.0.0.1`. Everything the window
+loads (Bokeh, Panel, Tabulator, hvPlot charts, fonts) is served by that local server, so
+the app works with no network connection at all.
+
+## Run from source
+
+```bash
+pip install -e ".[panel,excel,curve-fitting,desktop]"
+python -m desktop                              # window; falls back to the web browser
+python -m desktop --project "C:\Users\me\Documents\Freyja Projects\Acme XoL 2027.freyja"
+python -m desktop --browser --port 8765        # default browser, fixed port
+# or: hatch run desktop:run -- --project <path>
+```
+
+| Option | Meaning |
+|---|---|
+| `--project PATH` | Open this project (a `<name>.freyja` folder; the suffix may be left out). Refused if another Freyja window on this computer has it open. Without it the most recently used project opens, as in the browser workbench. |
+| `--browser` | Use the default web browser instead of a window. |
+| `--port N` | Serve on `127.0.0.1:N` (default: a free port). Only this computer can connect. |
+
+Closing the window stops the server and closes the project (its `project.lock` is
+removed). When no window can be opened — pywebview not installed, no GUI toolkit, or no
+display — the workbench opens in the default browser instead and stops when its last tab
+has been closed for about half a minute (or on Ctrl+C in the console).
+
+## Build the Windows app
+
+On the Windows machine, with Python 3.10+ and Rust (<https://rustup.rs>) installed, from
+the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1
+```
+
+The script creates `.venv-desktop`, builds the pyre wheel with `maturin build --release`,
+installs it with the `panel`, `excel`, `curve-fitting` and `desktop` extras, runs the test
+suite against the installed wheel (`-SkipTests` skips it) and runs PyInstaller with
+`desktop\freyja.spec`. The app is the folder `dist\Freyja\`: start `Freyja.exe`, or copy
+or zip the whole folder to another machine (it needs no Python there). Put it somewhere
+you can write to, e.g. `%LOCALAPPDATA%\Programs\Freyja`.
+
+The window uses the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 normally
+already have; without it (or if the window cannot open for another reason) the app opens
+in the default browser instead.
+
+`desktop/freyja.spec` is a one-folder build. Besides the code it bundles `app/assets/`
+(brand CSS, fonts), `examples/panel_demo/` (Load demo data), Bokeh's and Panel's static
+JS/CSS (through the PyInstaller contrib hooks for bokeh and panel) and the Rust extension
+`pyre._core`. It refuses to start if `pyre._core` cannot be imported.
+
+## Where things live
+
+| What | Where |
+|---|---|
+| Projects (the source of truth) | `Documents\Freyja Projects\<name>.freyja\` by default (`FREYJA_PROJECTS_DIR` overrides); any folder you choose works. See [Project file format](../docs/project_format.md). |
+| Recent projects list | `%USERPROFILE%\.freyja\recent.json` (`FREYJA_HOME` overrides the folder) |
+| Window storage (e.g. the dark-mode choice) | `%USERPROFILE%\.freyja\webview\` |
+| Log of the packaged app | `%USERPROFILE%\.freyja\logs\desktop.log` |
+| Legacy database (used only when no project is open) | packaged app: `%USERPROFILE%\.freyja\workbench.db`; from source: `data\workbench.db` (`FREYJA_LEGACY_DB` overrides both) |
+
+Nothing is written inside the app folder, so replacing `dist\Freyja\` with a newer build
+keeps every project and setting.

@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -10,7 +11,13 @@ from app.audit import EditRecord
 from app.notes import NoteRecord
 from pyre import Claims, Exposures, RIContractMetadata, RILayer, __about__
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "workbench.db"
+# The legacy (no project open) database. FREYJA_LEGACY_DB moves it (read once, at import):
+# the packaged desktop app keeps it in ~/.freyja/, not in its possibly read-only install folder.
+LEGACY_DB_ENV = "FREYJA_LEGACY_DB"
+DB_PATH = Path(
+    os.environ.get(LEGACY_DB_ENV)
+    or Path(__file__).resolve().parent.parent / "data" / "workbench.db"
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS pricing_versions (

@@ -25,8 +25,9 @@ from app.pages.models import build_models_page
 from app.pages.project import build_project_bar, open_startup_project
 from app.pages.results import build_results_page
 from app.state import WorkbenchState
-from app.theme import branded_template
+from app.theme import branded_template, use_local_resources
 
+use_local_resources()  # every JS/CSS asset from this server, no CDN (works offline)
 pn.extension("tabulator")
 
 TAB_TITLES = [

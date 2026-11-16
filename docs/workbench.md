@@ -26,6 +26,45 @@ at `./assets`. `run_app.py` passes this to `pn.serve()` directly; the
 with `ModuleNotFoundError: No module named 'app'`. Running `panel serve` by
 hand needs the same: `PYTHONPATH=. panel serve app/main.py --static-dirs assets=app/assets`.
 
+## Desktop app
+
+The same workbench in its own window, served from inside the app on `127.0.0.1`:
+
+```bash
+pip install -e ".[panel,excel,curve-fitting,desktop]"   # desktop = pywebview
+python -m desktop                       # window titled "Freyja Pricing Workbench"
+python -m desktop --project "~/Documents/Freyja Projects/Acme XoL 2027.freyja"
+python -m desktop --browser --port 8765 # default browser instead, on a fixed port
+```
+
+- **Window, or browser.** `desktop/launcher.py` starts the Panel server on a background
+  thread (a free port unless `--port`), waits until it answers, then opens a pywebview
+  window. Without pywebview, a GUI toolkit (WebView2 via pythonnet on Windows, Cocoa on
+  macOS, GTK/Qt on Linux) or a display it opens the default browser instead; the app then
+  stops once its last tab has been closed for about half a minute, or on Ctrl+C.
+- **Projects.** `--project PATH` opens that project (it becomes the most recently used
+  one, which the workbench opens at start). It is refused if another Freyja window on
+  this computer has the project open (its `project.lock` names a live process). Closing
+  the window stops the server, which ends the session, closes the project and removes
+  `project.lock`.
+- **Offline.** Every script, stylesheet and font the page loads — BokehJS, Panel,
+  Bootstrap, Font Awesome, Tabulator, the hvPlot/Bokeh charts, Montserrat — is served by
+  the app itself; nothing comes from a CDN, so the app works with no network.
+  `app/theme.py:use_local_resources()` (called by `app/main.py`) pins Bokeh's resource
+  mode to `server` as a user-set value, which outranks `BOKEH_RESOURCES=cdn` or a Bokeh
+  config file; in that mode Panel serves its bundled copies of every extension under
+  `static/`. `tests/test_offline.py` starts the app (a demo project open, so charts and
+  tables are on the page) with outbound network blocked, fetches the page, everything its
+  HTML and Bokeh document reference and everything those stylesheets reference, and fails
+  on any URL outside `127.0.0.1`/`localhost` or any CDN load in a script. Panel widgets
+  with a named icon (`icon="..."`) would load the Tabler icon font from a CDN: use an SVG
+  icon instead (the test checks).
+- **Packaging.** `desktop/freyja.spec` (PyInstaller, one folder) and
+  `desktop/build_windows.ps1` build `dist\Freyja\Freyja.exe` on a Windows machine; see
+  `desktop/README.md`. The packaged app keeps the legacy database in
+  `~/.freyja/workbench.db` (`FREYJA_LEGACY_DB` overrides it) and its log in
+  `~/.freyja/logs/desktop.log`, never in its install folder.
+
 ## Layout
 
 | Path | Purpose |
@@ -41,6 +80,7 @@ hand needs the same: `PYTHONPATH=. panel serve app/main.py --static-dirs assets=
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). Not named `app.py` — Bokeh's script loader would otherwise register the running script as a module named `app`, shadowing the `app` package. |
 | `app/theme.py` | Freyja Consulting branding (Panel-only — colours, type, header/footer, favicon). See "Branding" below. |
 | `app/assets/` | Brand assets: `brand/` (wordmark + favicon SVGs), `fonts/` (self-hosted Montserrat woff2 + licence), `freyja.css` (component stylesheet), `freyja-page.css` (document-level stylesheet). |
+| `desktop/` | Desktop shell (see "Desktop app" above): `launcher.py` (`python -m desktop`), `freyja.spec` + `build_windows.ps1` (Windows build), `README.md`. |
 | `scripts/build_brand_assets.py` | Regenerates everything under `app/assets/` — run via `hatch run brand:build`. |
 | `examples/panel_demo/` | Bundled demo CSVs loaded by the "Load demo data" button. |
 

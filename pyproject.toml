@@ -38,6 +38,9 @@ curve-fitting = [
   "pandas>=2.0",
   "matplotlib>=3.7",
 ]
+desktop = [
+  "pywebview>=5",
+]
 
 
 [project.urls]
@@ -119,6 +122,17 @@ extra-dependencies = [
 PYTHONPATH = "."
 [tool.hatch.envs.panel.scripts]
 serve = "panel serve app/main.py --static-dirs assets=app/assets --show --autoreload"
+
+[tool.hatch.envs.desktop]
+features = ["panel", "excel", "curve-fitting", "desktop"]
+extra-dependencies = [
+  "pyinstaller>=6",
+]
+[tool.hatch.envs.desktop.env-vars]
+PYTHONPATH = "."
+[tool.hatch.envs.desktop.scripts]
+run = "python -m desktop {args}"
+build = "pyinstaller --noconfirm --clean desktop/freyja.spec"
 
 [tool.hatch.envs.brand]
 detached = true
