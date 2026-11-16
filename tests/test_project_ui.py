@@ -27,7 +27,7 @@ from app.project import recent
 from app.project.session import ProjectSession
 from app.project.store import ProjectError, ProjectStore
 from app.service import PricingResults, build_layer, parse_claims_csv
-from app.state import STALE_TEXT, WorkbenchState
+from app.state import WorkbenchState
 from tests.tabulator_edit import browser_edit
 from tests.test_workbench_charts_notes_ui import PAGES, _find
 
@@ -116,7 +116,7 @@ class TestDataPage(_ProjectCase):
         self.assertEqual(float(self.state.claims_frame.at[0, "cumulative_paid"]), 777.0)
         self.assertEqual([(r.entity, r.field) for r in self.state.edit_log],
                          [("claims", "cumulative_paid")])
-        self.assertTrue(self.state.results_stale)
+        self.assertGreater(self.state.calc.refresh_count, 0)  # recalculated (R5)
 
     def test_a_commit_that_fails_leaves_the_ui_unchanged(self):
         page = self._demo()
@@ -367,7 +367,7 @@ class TestVersionsAndModels(_ProjectCase):
     def test_save_load_copy_and_final(self):
         self._priceable()
         results = build_results_page(self.state)
-        _find(results, "Button", "Run pricing").clicks += 1
+        _find(results, "Button", "Recalculate now").clicks += 1
         _find(results, "TextInput", "Version label").value = "first"
         _find(results, "Button", "Save Version").clicks += 1
         (info,) = self.store.list_versions()
@@ -378,27 +378,32 @@ class TestVersionsAndModels(_ProjectCase):
         self.assertTrue((self.store.path / info.export_dir / "results.json").exists())
         self.assertEqual(db.list_versions(self.legacy), [])  # nothing went to the legacy DB
 
+        # Spec 5.3: an edit recalculates at once, so saving right after it is allowed and
+        # pairs the edited inputs with their results.
         data = build_data_loading_page(self.state)
         browser_edit(_find(data, "Tabulator", "Claims data"), 0, "cumulative_paid", 3.0)
         results = build_results_page(self.state)
         _find(results, "Button", "Save Version").clicks += 1
         alert = next(o for o in results if hasattr(o, "alert_type"))
-        self.assertEqual(alert.object, STALE_TEXT)
-        self.assertEqual(len(self.store.list_versions()), 1)
+        self.assertTrue(alert.object.startswith("Saved version #"), alert.object)
+        edited = self.store.list_versions()[0]
+        self.assertEqual(len(self.store.list_versions()), 2)
+        saved = self.store.version_results(edited.id)["experience"]["outputs"]["headline"]
+        self.assertEqual(saved, self.state.model_outputs["experience"].headline)
 
         loads = []
         library = build_model_library_page(self.state, on_load=lambda: loads.append(1))
         self.assertNotIn("Delete", [b.name for b in library.select(pn.widgets.Button)])
         catalog = _find(library, "Tabulator", "Saved versions").value
-        self.assertEqual(list(catalog["label"]), ["first"])
-        self.assertEqual(int(catalog.at[0, "edits"]), 0)
+        self.assertEqual(list(catalog["label"]), ["Untitled", "first"])
+        self.assertEqual([int(n) for n in catalog["edits"]], [1, 0])
         _find(library, "Select", "Version").value = info.id
         _find(library, "Button", "Load").clicks += 1
         self.assertEqual(loads, [1])
         self.assertEqual(self.kinds()[-1], "restore_version")
         self.assertEqual(float(self.state.claims_frame.at[0, "cumulative_paid"]), 50_000.0)
         self.assertIsNotNone(self.state.results)
-        self.assertFalse(self.state.results_stale)
+        self.assertEqual(self.state.stale_models, set())
         self.assertIn("experience", self.state.model_outputs)
 
         _find(library, "TextInput", "New label (for Copy)").value = "second"
@@ -415,12 +420,12 @@ class TestVersionsAndModels(_ProjectCase):
     def test_compare_two_project_versions(self):
         contract = self._priceable()
         results = build_results_page(self.state)
-        _find(results, "Button", "Run pricing").clicks += 1
+        _find(results, "Button", "Recalculate now").clicks += 1
         first = save_project_version(self.state, "first")
         browser_edit(_find(contract, "Tabulator", "Layers"), 0, "occurrence_limit", 50_000.0)
         _find(contract, "Button", "Add layer").clicks += 1
         _contract_form(contract, cedent="Beta")
-        _find(build_results_page(self.state), "Button", "Run pricing").clicks += 1
+        _find(build_results_page(self.state), "Button", "Recalculate now").clicks += 1
         second = save_project_version(self.state, "second")
         self.assertIsInstance(first, int)
         self.assertIsInstance(second, int)
@@ -475,8 +480,11 @@ class TestVersionsAndModels(_ProjectCase):
         self.assertEqual(self.state.settings_for("aggregate")["n_simulations"], 200)
         self.assertIn("aggregate", self.state.model_outputs)
         self.state.apply_project(lambda p: p.undo())
-        self.assertNotEqual(self.state.settings_for("aggregate")["n_simulations"], 200)
-        self.assertIn("aggregate", self.state.stale_models)
+        n = self.state.settings_for("aggregate")["n_simulations"]
+        self.assertNotEqual(n, 200)
+        # The undo recalculated the simulation (inline here: no worker in tests).
+        self.assertEqual(self.state.stale_models, set())
+        self.assertIn(f"{n} simulations", self.state.model_outputs["aggregate"].notes[-1])
 
     def test_open_project_replaces_the_session(self):
         state = WorkbenchState(results=PricingResults(pd.DataFrame(), pd.DataFrame()))

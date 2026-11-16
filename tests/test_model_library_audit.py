@@ -60,7 +60,6 @@ class TestModelLibraryAudit(unittest.TestCase):
 
     def test_load_restores_original_and_log(self):
         fresh = WorkbenchState()
-        fresh.results_stale = True
         model_library._load_into_state(fresh, self.v1)
         orig = load_original(self.db, self.v1)
         self.assertEqual(fresh.original_claims.to_dict(), orig.claims.to_dict())
@@ -71,8 +70,7 @@ class TestModelLibraryAudit(unittest.TestCase):
         self.assertEqual(fresh.edit_log, edit_log_for(self.db, self.v1))
         self.assertEqual(len(fresh.edit_log), 2)
         self.assertEqual(fresh.loaded_version_id, self.v1)
-        self.assertFalse(fresh.results_stale)
-        self.assertIsNone(fresh.last_run_model_data)
+        self.assertEqual(fresh.stale_models, set())  # the load recalculated (R5)
         # Frames reflect the edited working copy, not the original.
         self.assertEqual(fresh.claims_frame.at[0, "cumulative_incurred"], 12345.0)
         self.assertEqual(fresh.claims_frame.at[0, "line_of_business"], "Marine")
@@ -148,13 +146,12 @@ class TestModelLibraryAudit(unittest.TestCase):
     def test_resave_inherits_original_and_log(self):
         state = WorkbenchState()
         model_library._load_into_state(state, self.v1)
-        # Layers/metadata come from the loaded snapshot; one more edit, then run + save.
+        # Layers/metadata come from the loaded snapshot; one more edit, then save (the
+        # results are always current, spec 5.3).
         _edit(state, 1, "cumulative_paid", 777.0)
-        # v1 was saved without results, so there is nothing to be stale (Ruling K amendment).
-        self.assertFalse(state.results_stale)
         page = results_page.build_results_page(state)
-        _find(page, "Button", "Run pricing").clicks += 1
-        self.assertFalse(state.results_stale)
+        _find(page, "Button", "Recalculate now").clicks += 1
+        self.assertEqual(state.stale_models, set())
         v2 = results_page._save_current(state, "v2")
         self.assertIsInstance(v2, int)
         o1, o2 = load_original(self.db, self.v1), load_original(self.db, v2)

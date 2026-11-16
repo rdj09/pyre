@@ -77,13 +77,18 @@ class TestDiagnosticsPage(unittest.TestCase):
         page = build_diagnostics_page(_demo_state(run=False))
         self.assertGreaterEqual(len(page.select(pn.pane.HoloViews)), 1)
 
-    def test_stale_banner_shown_when_results_stale(self):
-        from app.state import STALE_TEXT
+    def test_updating_banner_shown_while_the_simulation_runs(self):
+        # Spec 5.3 replaced the "results stale" banner: results are always current, and
+        # only a simulation still running in the background shows an "updating" note.
+        from unittest import mock
+
+        from app.models_service import ModelOutput
 
         state = _demo_state()
         page = build_diagnostics_page(state)
-        self.assertFalse(any(a.object == STALE_TEXT for a in page.select(pn.pane.Alert)))
-        state.results_stale = True
-        page = build_diagnostics_page(state)
-        self.assertEqual(page[0].object, STALE_TEXT)
-        self.assertEqual(page[0].alert_type, "warning")
+        self.assertFalse(page[1].visible)
+        state.model_outputs.setdefault("aggregate", ModelOutput())
+        with mock.patch.object(state.calc, "stale_models", return_value={"aggregate"}):
+            page = build_diagnostics_page(state)
+        self.assertTrue(page[1].visible)
+        self.assertIn("updating", page[1].object)

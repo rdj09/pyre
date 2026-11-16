@@ -6,6 +6,7 @@ temp-DB fixture from test_workbench_charts_notes_ui.
 """
 
 import unittest
+from unittest import mock
 
 import panel as pn
 
@@ -108,7 +109,7 @@ class TestChartWidgets(_UiCase):
     def _page(self):
         state = _state()
         results = results_page.build_results_page(state)
-        _find(results, "Button", "Run pricing").clicks += 1
+        _find(results, "Button", "Recalculate now").clicks += 1
         self._run_models(state, keys=("burn_cost", "aggregate"))
         return state, build_diagnostics_page(state)
 
@@ -153,18 +154,20 @@ class TestChartWidgets(_UiCase):
 
 class TestResultsPageModels(_UiCase):
     def test_save_click_with_stale_models_shows_the_refusal(self):
+        # Results are always current (spec 5.3); the only refusal left is a simulation that
+        # somehow is still updating after the save has waited for it.
         state = self._priced_and_saved()
         results = results_page.build_results_page(state)
-        state.stale_models = {"aggregate"}
-        _find(results, "Button", "Save Version").clicks += 1
-        alerts = [a for a in results.select(pn.pane.Alert) if "re-run them" in a.object]
+        with mock.patch.object(state.calc, "stale_models", return_value={"aggregate"}):
+            _find(results, "Button", "Save Version").clicks += 1
+        alerts = [a for a in results.select(pn.pane.Alert) if "still updating" in a.object]
         self.assertTrue(alerts)
         self.assertIn("Aggregate / simulation", alerts[0].object)
 
     def test_run_pricing_records_the_experience_model(self):
         state = _state()
         results = results_page.build_results_page(state)
-        _find(results, "Button", "Run pricing").clicks += 1
+        _find(results, "Button", "Recalculate now").clicks += 1
         self.assertIn("experience", state.model_outputs)
         self.assertIn("total_ceded_incurred", state.model_outputs["experience"].headline)
 
@@ -178,7 +181,7 @@ class TestResultsPageModels(_UiCase):
         model_library._load_into_state(state, vid)
         old_headline = dict(state.model_outputs["burn_cost"].headline)
         results = results_page.build_results_page(state)
-        _find(results, "Button", "Recalculate").clicks += 1
+        _find(results, "Button", "Recalculate saved version").clicks += 1
         self.assertNotEqual(state.model_outputs["burn_cost"].headline, old_headline)
         self.assertEqual(
             load_model_runs(self.db, vid)["burn_cost"]["outputs"]["headline"],
@@ -193,7 +196,9 @@ class TestModelLibraryPage(_UiCase):
         self._priced_and_saved()
         page = model_library.build_model_library_page(WorkbenchState(), on_load=lambda: None)
         catalog = _find(page, "Tabulator", "Saved versions").value
-        self.assertEqual(catalog.loc[0, "models"], "aggregate, burn_cost, experience")
+        # Every model is kept current, so every model's run is saved (spec 5.3).
+        self.assertEqual(catalog.loc[0, "models"],
+                         "aggregate, burn_cost, experience, exposure, freq_sev")
         self.assertTrue(catalog.loc[0, "notes"])
 
     def test_load_button_restores_presentation(self):
@@ -320,7 +325,7 @@ class TestTabWiringForNewTabs(_UiCase):
 
     def test_diagnostics_refresh_rebuilds_results_and_models_not_itself(self):
         state, tabs = self._tabs()
-        _find(tabs[2], "Button", "Run pricing").clicks += 1
+        _find(tabs[2], "Button", "Recalculate now").clicks += 1
         _find(tabs[2], "TextInput", "Version label").value = "v"
         _find(tabs[2], "Button", "Save Version").clicks += 1
         _find(tabs[3], "Select", "Version").value = state.loaded_version_id
@@ -332,15 +337,19 @@ class TestTabWiringForNewTabs(_UiCase):
         self.assertIsNot(after[6], before[6])
         self.assertIs(after[5], before[5])
 
-    def test_input_edit_rebuilds_models_tab_with_stale_banner(self):
+    def test_input_edit_rebuilds_models_tab_with_recalculated_outputs(self):
+        # Spec 5.3 replaced the "inputs changed" banner: the edit recalculates the models.
         from tests.tabulator_edit import browser_edit
 
         state, tabs = self._tabs()
         _find(tabs[6], "Button", "Run burn cost").clicks += 1
+        before_tab, before_output = tabs[6], state.model_outputs["burn_cost"]
         browser_edit(_find(tabs[0], "Tabulator", "Claims data"), 1, "cumulative_paid", 2.0)
-        self.assertEqual(state.stale_models, {"burn_cost"})
+        self.assertEqual(state.stale_models, set())
+        self.assertIsNot(tabs[6], before_tab)
+        self.assertIsNot(state.model_outputs["burn_cost"], before_output)
         banners = [a for a in tabs[6].select(pn.pane.Alert) if "Inputs changed" in a.object]
-        self.assertTrue(banners)
+        self.assertFalse(banners)
 
 
 if __name__ == "__main__":

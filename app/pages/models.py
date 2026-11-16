@@ -2,10 +2,11 @@
 
 Experience rating stays on "3. Run pricing". Each model page is a settings form
 generated from ``DEFAULT_SETTINGS`` (plus a per-year table for burn cost), a Run
-button, the headline figures, output tables, the model's charts and its notes
-editor. Running uses the live inputs; a loaded version shows its saved run until
-re-run. Each page re-renders its own output slot and calls ``on_run`` so the
-caller can rebuild Diagnostics.
+button (it applies the form's settings), the headline figures, output tables, the
+model's charts and its notes editor. Outputs are always current: every input or
+settings change recalculates them; the simulation shows its last good output with an
+"updating · n / N" badge while the background worker runs. Each page re-renders its
+own output slot and calls ``on_run`` so the caller can rebuild Diagnostics.
 """
 
 from __future__ import annotations
@@ -17,11 +18,10 @@ import panel as pn
 
 from app.chart_cache import CHART_REGISTRY, ChartBundle
 from app.db import DB_PATH
-from app.models_service import MODEL_TITLES, ModelOutput, run_model
+from app.models_service import MODEL_TITLES
 from app.pages.charts import model_chart_panes
 from app.pages.notes import build_notes_editor
 from app.state import WorkbenchState
-from pyre import ExperienceModelData
 from pyre.enums import CurveType, FrequencyDistribution, SeverityDistribution
 from pyre.models.Experience.burn_cost import ProjectionMethods
 from pyre.models.Exposure.exposure_curve_functions import ExposureCurveType, mixed_expo_curves
@@ -33,7 +33,7 @@ YEAR_MAPS = {  # burn-cost per-year settings shown as one editable table
     "a_priori_by_year": ("a_priori", None),
     "manual_dev": ("manual_dev", 1.0),
 }
-STALE_MODEL_TEXT = "Inputs changed since this model was run — run it again before saving."
+UPDATING_TEXT = "{badge} — showing the last results until the simulation finishes."
 
 OPTIONS: dict[tuple[str, str], list] = {
     ("burn_cost", "method"): [m.name for m in ProjectionMethods],
@@ -127,13 +127,32 @@ def _read_year_table(df: pd.DataFrame, settings: dict[str, Any]) -> None:
         }
 
 
+def _partial_frame(state: WorkbenchState) -> pd.DataFrame:
+    """Running statistics of the simulation under way, per layer."""
+    progress = state.calc.progress()
+    names = {layer.layer_id: layer.layer_name for layer in state.layers}
+    rows = []
+    if progress is not None:
+        for lid, stats in sorted(progress.stats.items()):
+            pct = dict(stats.percentiles)
+            rows.append({"layer": names.get(lid, str(lid)), "mean": stats.mean,
+                         "std_error": stats.std_error, "p99": pct.get(0.99)})
+    return pd.DataFrame(rows, columns=["layer", "mean", "std_error", "p99"])
+
+
 def _output_view(state: WorkbenchState, model_key: str) -> list:
     output = state.model_outputs.get(model_key)
-    if output is None:
-        return [pn.pane.Alert("Not run yet.", alert_type="info")]
+    status = state.calc.status(model_key)
     items: list = []
-    if model_key in state.stale_models:
-        items.append(pn.pane.Alert(STALE_MODEL_TEXT, alert_type="warning"))
+    if status.updating:
+        items.append(pn.pane.Alert(UPDATING_TEXT.format(badge=status.badge()),
+                                   alert_type="info"))
+        partial = _partial_frame(state)
+        if not partial.empty:
+            items += ["Running estimates (annual ceded loss):",
+                      pn.pane.DataFrame(partial, index=False, float_format="{:,.0f}".format)]
+    if output is None:
+        return items or [pn.pane.Alert("Not run yet.", alert_type="info")]
     items += [pn.pane.Alert(note, alert_type="warning") for note in output.notes]
     if output.headline:
         items.append(pn.FlexBox(*[
@@ -177,23 +196,36 @@ def build_model_page(
             merged = {**state.settings_for(model_key), **values}
             _read_year_table(year_table.value, merged)
             values.update({key: merged[key] for key in YEAR_MAPS})
-        # Committed as model-setting changes first when a project is open.
+        # Committed as model-setting changes first when a project is open; the change
+        # recalculates the model (and everything else depending on these settings).
         state.update_model_settings(model_key, values)
-        assert state.claims is not None and state.exposures is not None  # is_ready_to_price
-        data = ExperienceModelData(
-            claims=state.claims, exposures=state.exposures, ri_contract=state.build_contract()
-        )
-        output: ModelOutput = run_model(model_key, state.settings_for(model_key), data)
-        state.record_model_run(model_key, output)
+        state.frozen_bundle = None  # a run always shows live charts, as before
         output_slot[:] = _output_view(state, model_key)
-        failed = not output.headline
-        status.object = (f"{MODEL_TITLES[model_key]} could not be run — see the notes below."
-                         if failed else f"{MODEL_TITLES[model_key]} run complete.")
-        status.alert_type, status.visible = ("warning" if failed else "success"), True
+        calc = state.calc.status(model_key)
+        output = state.model_outputs.get(model_key)
+        if calc.updating:
+            status.object = f"{MODEL_TITLES[model_key]}: {calc.badge()}."
+            status.alert_type = "info"
+        elif output is None or not output.headline:
+            status.object = f"{MODEL_TITLES[model_key]} could not be run — see the notes below."
+            status.alert_type = "warning"
+        else:
+            status.object = f"{MODEL_TITLES[model_key]} run complete."
+            status.alert_type = "success"
+        status.visible = True
         if on_run is not None:
             on_run()
 
+    def _on_calc(changed: set[str]) -> None:
+        # Background progress / a finished simulation: redraw this model's output in place.
+        if model_key in changed or (model_key == "aggregate" and "progress" in changed):
+            output_slot[:] = _output_view(state, model_key)
+            if model_key in changed and status.visible and status.alert_type == "info":
+                status.param.update(object=f"{MODEL_TITLES[model_key]} run complete.",
+                                    alert_type="success")
+
     run_button.on_click(_on_run)
+    state.calc.watch(f"models.{model_key}", _on_calc)
     form: list = [pn.FlexBox(*widgets.values())]
     if year_table is not None:
         form += ["Per-year weights, projection methods, a-priori loss ratios and manual "

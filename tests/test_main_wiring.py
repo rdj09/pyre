@@ -36,8 +36,6 @@ class TestTabWiring(unittest.TestCase):
             claims=parse_claims_csv(DEMO / "claims_demo.csv"),
             exposures=parse_exposures_csv(DEMO / "exposures_demo.csv"),
         )
-        # A prior run, so an edit has something to make stale (Ruling K amendment).
-        self.state.last_run_model_data = object()
         self.tabs = build_tabs(self.state)
 
     def test_initial_tabs(self):
@@ -56,7 +54,7 @@ class TestTabWiring(unittest.TestCase):
         self.assertIsNot(after[5], before[5])
         self.assertIs(after[3], before[3])
         self.assertEqual(len(self.state.edit_log), 1)
-        self.assertTrue(self.state.results_stale)
+        self.assertGreater(self.state.calc.refresh_count, 0)  # recalculated, never stale
 
     def test_revert_also_rebuilds_contract(self):
         browser_edit(_find(self.tabs[0], "Claims data"), 1, "cumulative_paid", 2.0)

@@ -21,7 +21,7 @@ from app.chart_cache import GROUPS, ChartDiff
 from app.db import DB_PATH, IncompatibleSnapshotError, save_view_state
 from app.pages.charts import build_chart_group
 from app.persistence import Recompute, load_presentation, recompute_saved, write_recompute
-from app.state import STALE_TEXT, WorkbenchState
+from app.state import WorkbenchState
 
 DIFF_COLUMNS = [f.name for f in dataclasses.fields(ChartDiff)]
 
@@ -33,6 +33,12 @@ def _badge_text(state: WorkbenchState) -> str:
     when = (bundle.computed_at or "")[:16].replace("T", " ")
     vid = bundle.source.split(":", 1)[-1]
     return f"**Saved charts from version #{vid}** (computed {when} UTC)."
+
+
+def _updating_text(state: WorkbenchState) -> str:
+    progress = state.calc.progress()
+    badge = progress.badge() if progress is not None else "updating"
+    return f"*Simulation charts {badge} — showing the last results meanwhile.*"
 
 
 def build_diagnostics_page(
@@ -140,7 +146,6 @@ def build_diagnostics_page(
         save_view_state(DB_PATH, state.loaded_version_id, state.view_state)
         state.model_settings.update(result.settings)
         state.model_outputs = dict(result.outputs)
-        state.stale_models = set()
         state.frozen_bundle = result.bundle
         diff_table.visible = update_button.visible = False
         _render()
@@ -155,11 +160,20 @@ def build_diagnostics_page(
     update_button.on_click(_on_update)
     _render()
 
-    items: list = []
-    if state.results_stale:
-        items.append(pn.pane.Alert(STALE_TEXT, alert_type="warning"))
-    items += [
+    updating = pn.pane.Markdown(_updating_text(state), visible=bool(state.stale_models),
+                                css_classes=["freyja-updating"])
+
+    def _on_calc(changed: set[str]) -> None:
+        # A background simulation progressed or finished: refresh the badge, and the charts
+        # once new outputs are in (never re-rendered for mere progress).
+        updating.param.update(object=_updating_text(state), visible=bool(state.stale_models))
+        if changed - {"progress", "original"}:
+            _render()
+
+    state.calc.watch("diagnostics", _on_calc)
+    items: list = [
         pn.Row(badge, refresh_button, recompute_button),
+        updating,
         confirm_row,
         status,
         diff_table,
