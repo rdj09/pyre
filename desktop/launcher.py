@@ -364,8 +364,9 @@ def run_window(url: str, *, storage_dir: Optional[Path] = None, webview: Any = N
             storage_path=None if storage_dir is None else str(storage_dir),
         )
     except Exception:  # WebViewException, or the toolkit failing to load
-        log.warning("Could not open a desktop window; using the web browser instead.",
-                    exc_info=True)
+        log.warning(
+            "Could not open a desktop window; using the web browser instead.", exc_info=True
+        )
         return False
     return True
 
