@@ -298,5 +298,26 @@ class TestProjectMode(unittest.TestCase):
         self.assertFalse(self.state.calc.has_edits())
 
 
+class TestImports(unittest.TestCase):
+    def _modules(self, code: str) -> set[str]:
+        import subprocess
+        import sys
+
+        out = subprocess.run(
+            [sys.executable, "-c", f"{code}; import sys; print(' '.join(sys.modules))"],
+            capture_output=True, text=True, check=True, cwd=Path(__file__).resolve().parent.parent,
+        ).stdout
+        return {name.split(".")[0] for name in out.split()}
+
+    def test_the_calculation_is_panel_free(self):
+        loaded = self._modules("import app.calc.live, app.state, app.persistence")
+        self.assertNotIn("panel", loaded)
+        self.assertNotIn("bokeh", loaded)
+
+    def test_the_worker_process_imports_stay_light(self):
+        loaded = self._modules("import app.calc.worker")
+        self.assertFalse(loaded & {"pandas", "numpy", "panel", "bokeh"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,9 +80,13 @@ produce no `git diff` for `app/assets/brand/*.svg`.
    selector intentionally **excludes `SURPLUS_SHARE`** — `loss_to_layer_fn`
    raises `NotImplementedError` for it (no `sum_insured` concept modelled
    yet; see [Treaty: layer loss-to-layer formulas](treaty.md#layer-loss-to-layer-formulas)).
-3. **Run pricing** — runs `ExperienceModelData` under the hood and shows
-   ceded paid/incurred, claim counts, earned premium, and loss ratio per
-   layer and modelling year.
+3. **Run pricing** — the results, always current (see
+   [Reactivity](#reactivity-results-are-always-current)): ceded paid/incurred, claim
+   counts, earned premium and loss ratio per layer and modelling year, the simulated
+   pricing per layer (loss cost, capital, required premium, reinstatement premium
+   factor) and the **As original vs current** panel. **Recalculate now** forces a full
+   refresh; with a legacy version loaded, **Recalculate saved version** re-derives that
+   version's stored results from its stored inputs.
 4. **Saved Models** — save a version, then Load / Copy / Delete / Mark final. With a
    project open, Load restores the version (undoable) and versions are never deleted.
 5. **Compare** — diff two versions: inputs, results, rating-model headline
@@ -90,12 +94,17 @@ produce no `git diff` for `app/assets/brand/*.svg`.
 6. **Diagnostics** — four groups of charts (claims, development &
    projection, layer & pricing, fits & simulation), each with its own notes.
 7. **Rating models** — burn cost, frequency/severity, exposure rating and the
-   aggregate simulation: set the assumptions, run, and review the headline
-   figures, charts and tables. The simulation uses a stored random seed, so
-   a saved run can be reproduced exactly.
+   aggregate simulation: set the assumptions, click **Run** to apply them, and review
+   the headline figures, charts and tables. Every model is kept current as inputs
+   change. The simulation uses a stored random seed, so a saved run can be reproduced
+   exactly.
     - **Burn cost** takes annual claim and exposure trend rates and a base
       year (0 = the latest year); each past year is inflated by
-      `(1 + rate) ** (base - year)` and the factors are shown per year.
+      `(1 + rate) ** (base - year)` and the factors are shown per year. This trend
+      is the **pricing trend**: by layer-year results, burn cost, the fits and the
+      simulation all use the trended claims and exposures (the triangles and
+      development pattern use the untrended claims). The default 0 leaves them
+      un-trended.
     - **Exposure rating** shows the implied increased limits factors
       (curve value relative to a base position). With *Parameter source* set
       to *fitted*, the selected curve type is fitted to the claims' empirical
@@ -109,13 +118,10 @@ produce no `git diff` for `app/assets/brand/*.svg`.
     The workbench applies each layer's loss-to-layer function to trended
     claims and aggregates by modelling year — the same calculation
     documented in [Models: `ExperienceModelData`](models.md#experiencemodeldata-the-central-entry-point).
-    It does **not** apply development factors, IBNER, or non-trivial trend
-    factors (the Rating models tab's burn cost does) — `run_pricing()` builds `ExperienceModelData` with its
-    default trend factors (all `1.0`), so burn costs are undeveloped,
-    un-trended ceded losses over earned exposure. This also sidesteps the
-    known `Trending.calculate_trend_factor` direction bug (see
-    [Models: Trending](models.md#trending)), which only affects non-default
-    trend factors.
+    The by layer-year results do **not** apply development factors or IBNER (the
+    Rating models tab's burn cost and fits do). They are trended only by the
+    burn-cost trend rates, which default to 0 (factors of `1.0`): un-trended ceded
+    losses over earned exposure.
 
 ## Projects, changes and undo
 
@@ -146,11 +152,47 @@ documented in [Project file format](project_format.md). With a project open:
 as before: edits live in memory and versions go to the legacy `data/workbench.db` (the
 saved-charts tools below — Refresh from database, Recompute — work on legacy versions only).
 
+## Reactivity: results are always current
+
+There is no "run" step and no stale result: when a material input changes (a cell, a
+CSV or demo load, a layer, the contract, a model setting, an undo or revert), every
+result that depends on it is recalculated (R5), and nothing else.
+
+- **A calculation graph** (`app/calc/`) holds each result as a node keyed by the
+  SHA-256 of its name, version and the keys of what it depends on; inputs are keyed by
+  their content. Editing one claim recomputes the trended and ceded claims, the
+  aggregates, triangles, fits and simulation — not the exposures; changing layer 2's
+  attachment re-prices layer 2 and the programme on the *same* simulated years — not
+  layer 1, not the fits; a trend rate leaves the untrended triangles alone; a new seed
+  or number of simulations re-simulates without refitting. Unchanged results come from
+  memory, so undo is instant too.
+- **Cheap results update at once** (target: under 100 ms at demo scale, under 500 ms at
+  2,000 claims × 10 years × 3 layers). **The simulation runs in one background
+  process** in chunks of 1,000 years once the inputs have been quiet for 150 ms. While
+  it runs, the last good numbers stay on screen with a small
+  **updating · 4,000 / 10,000** badge and running estimates (mean, standard error,
+  99th percentile) — never a blocking spinner. A newer change cancels a simulation
+  that is no longer needed. Results streamed chunk by chunk equal a one-shot run with
+  the same seed exactly.
+- **Recalculate now** forgets every result held in memory and recomputes them all at
+  once (fits and simulations kept in the project's cache folder are read back; delete
+  the folder to redo those too).
+- **As original vs current** prices the original datasets (claims, exposures,
+  contract, layers as loaded) with the current assumptions next to the current data,
+  metric by metric: the impact of your edits.
+- **Save Version** and **Export** first let a running simulation finish, so saved
+  inputs and saved results always agree.
+- With a project open, the distribution fits and simulated ground-up losses are also
+  kept in its `cache/calc/` folder (JSON and Parquet), so reopening a project does not
+  redo them. The folder is safe to delete.
+- In the browser the Diagnostics and Rating models tabs are redrawn when you next open
+  them, so an edit only pays for what is on screen.
+
 ## Notes & saved charts
 
 Every rating model and diagnostics group has a Markdown **notes** editor
 (Write / Preview) for commentary on key choices. Notes are commentary, not
-inputs: editing one never marks results stale. They are saved with
+inputs: editing one never triggers a recalculation. They are saved with
 **Save Version**, or onto the loaded version with **Save notes to version**
 (each save is a new revision; earlier revisions stay viewable). Raw HTML in
 notes is shown as text.
@@ -159,7 +201,7 @@ notes is shown as text.
 dataset behind every chart, and the chart widget settings (paid vs incurred,
 bins, layer filter, open groups). Loading a version draws those **saved
 charts** exactly as they were, labelled "Saved charts from version #N".
-Changing an input or re-running a model switches back to live charts.
+Changing an input or a model's settings switches back to live charts.
 
 - **Refresh from database** reloads the version's charts, view settings,
   model runs and notes (it asks first if there are unsaved note edits).
