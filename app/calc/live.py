@@ -180,10 +180,13 @@ class LiveCalc:
         self.session = session
         disk = None
         if session is not None:
-            self._unsubscribe = session.subscribe(lambda rs, events: self.refresh())
+            self._unsubscribe = session.subscribe(self._on_commit)
             disk = DiskCache(session.store.cache_dir / CACHE_SUBDIR)
         for pg in self.graphs.values():
             pg.graph.disk = disk
+
+    def _on_commit(self, rs: "ReplayState", events: Any) -> None:
+        self.refresh()
 
     def close(self) -> None:
         """Stop following the project and cancel this calculator's jobs."""
@@ -428,6 +431,10 @@ class LiveCalc:
         changed |= self._push()
         self._notify(changed)
         return changed
+
+    def tick(self) -> None:
+        """``poll()`` for a periodic callback (no return value)."""
+        self.poll()
 
     def busy(self) -> bool:
         """True while a simulation is pending or running."""

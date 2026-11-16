@@ -81,11 +81,27 @@ def _wire(
     def _changes_page():
         return build_changes_page(state, on_change=_on_changes_tab_change)
 
+    deferred: dict[int, Callable[[], pn.viewable.Viewable]] = {}
+
+    def _set_tab(index: int, builder: Callable[[], pn.viewable.Viewable]) -> None:
+        # The chart-heavy tabs are rebuilt when next shown (in a served session), so an
+        # edit only pays for the tabs on screen; their results are current either way.
+        if pn.state.curdoc is not None and tabs.active != index:
+            deferred[index] = builder
+            return
+        deferred.pop(index, None)
+        tabs[index] = (TAB_TITLES[index], builder())
+
+    def _on_active(event) -> None:
+        builder = deferred.pop(event.new, None)
+        if builder is not None:
+            tabs[event.new] = (TAB_TITLES[event.new], builder())
+
     def _rebuild_diagnostics():
-        tabs[5] = (TAB_TITLES[5], _diagnostics_page())
+        _set_tab(5, _diagnostics_page)
 
     def _rebuild_models():
-        tabs[6] = (TAB_TITLES[6], _models_page())
+        _set_tab(6, _models_page)
 
     def _rebuild_changes():
         tabs[7] = (TAB_TITLES[7], _changes_page())
@@ -165,6 +181,7 @@ def _wire(
     tabs.append((TAB_TITLES[5], _diagnostics_page()))
     tabs.append((TAB_TITLES[6], _models_page()))
     tabs.append((TAB_TITLES[7], _changes_page()))
+    tabs.param.watch(_on_active, "active")
     return tabs, _reload_all
 
 
@@ -195,7 +212,7 @@ def start_live_calculation(state: WorkbenchState) -> None:
     if pn.state.curdoc is None:
         return
     state.calc.use_worker(shared_worker())
-    pn.state.add_periodic_callback(state.calc.poll, period=CALC_POLL_MS)
+    pn.state.add_periodic_callback(state.calc.tick, period=CALC_POLL_MS)
 
 
 def build_app() -> pn.template.BootstrapTemplate:
