@@ -12,11 +12,11 @@ import pandas as pd
 import panel as pn
 
 from app.db import init_db, load_model_runs, load_notes, load_view_state, notes_history
+from app.models_service import MODEL_KEYS, MODEL_TITLES
 from app.pages import model_library
 from app.pages import results as results_page
 from app.pages.diagnostics import build_diagnostics_page
 from app.pages.models import build_models_page
-from app.models_service import MODEL_KEYS, MODEL_TITLES
 from app.state import WorkbenchState
 from tests.test_app_models_service import _rich_model_data
 
