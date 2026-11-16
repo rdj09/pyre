@@ -244,16 +244,38 @@ _OPEN_HERE: dict[str, int] = {}
 _OPEN_LOCK = threading.Lock()
 
 
-def _pid_alive(pid: int) -> bool:
+def pid_alive(pid: int) -> bool:
+    """Whether process ``pid`` is running on this machine."""
+    if os.name == "nt":  # os.kill(pid, 0) there sends CTRL_C_EVENT, it does not probe
+        return _windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:  # pragma: no cover - someone else's live process
         return True
-    except OSError:  # pragma: no cover - e.g. Windows without the pid
+    except OSError:  # pragma: no cover
         return False
     return True
+
+
+def _windows_pid_alive(pid: int) -> bool:  # pragma: no cover - Windows only
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        return bool(error == 5)  # ERROR_ACCESS_DENIED: someone else's live process
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 class ProjectStore:
@@ -881,7 +903,7 @@ def _take_lock(folder: Path) -> Optional[str]:
                 f"{folder.name} may be open on {other_host} (by {info.get('user', '?')}); "
                 "changes from two places at once can conflict."
             )
-        elif pid and pid != os.getpid() and _pid_alive(pid):
+        elif pid and pid != os.getpid() and pid_alive(pid):
             warning = (
                 f"{folder.name} is already open in another Freyja window (process {pid}); "
                 "changes from two places at once can conflict."
