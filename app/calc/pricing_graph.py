@@ -197,11 +197,11 @@ GROUND_UP_CODEC = GroundUpCodec()
 
 
 def _ground_up_weight(gu: Any) -> int:
-    return 8 * (gu.n_losses + gu.n_years + 1)
+    return 8 * (int(gu.n_losses) + int(gu.n_years) + 1)
 
 
 def _sims_weight(sim: Any) -> int:
-    return 64 * sim.n_simulations  # two Python float lists per layer
+    return 64 * int(sim.n_simulations)  # two Python float lists per layer
 
 
 # ---------------------------------------------------------------------------------------
@@ -223,11 +223,13 @@ def _trend(settings: Mapping[str, Any], years: Mapping[str, list[int]],
 
 
 def _trended_claims(claims: Optional[Claims], trend: TrendSpec) -> Claims:
-    return trend.trending().trend_claims(_require(claims, "claims"))
+    trended: Claims = trend.trending().trend_claims(_require(claims, "claims"))
+    return trended
 
 
 def _trended_exposures(exposures: Optional[Exposures], trend: TrendSpec) -> Exposures:
-    return trend.trending().trend_exposures(_require(exposures, "exposures"))
+    trended: Exposures = trend.trending().trend_exposures(_require(exposures, "exposures"))
+    return trended
 
 
 def _exposure_aggregates(trended: Exposures) -> dict[int, dict[str, float]]:

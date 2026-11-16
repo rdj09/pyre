@@ -356,13 +356,17 @@ class Worker:
                         raise
                     self._executor = None
             for index, future in enumerate(job.futures):
-                future.add_done_callback(
-                    lambda f, job=job, index=index: self._events.put((job, index, f))
-                )
+                future.add_done_callback(self._queue_event(job, index))
         if spec.n_chunks == 0:
             job.latest = Progress(channel, generation, spec.key, 0, 0, -1, {}, True)
             job.history.append(job.latest)
         return job
+
+    def _queue_event(self, job: Job, index: int) -> Callable[[Future], None]:
+        def queued(future: Future) -> None:  # runs on the executor's thread: just queue it
+            self._events.put((job, index, future))
+
+        return queued
 
     def cancel(self, channel: str) -> None:
         """Cancel the channel's job (bumping its generation, so late results are dropped)."""
