@@ -14,6 +14,7 @@ from typing import Optional
 
 import panel as pn
 
+from app.calc.worker import shared_worker
 from app.db import DB_PATH, init_db
 from app.pages.changes import build_changes_page
 from app.pages.compare import build_compare_page
@@ -60,7 +61,7 @@ def _wire(
         return build_contract_config_page(state, on_edit=_on_contract_edit)
 
     def _results_page():
-        return build_results_page(state, on_save=_refresh_catalog_tabs, on_run=_rebuild_diagnostics)
+        return build_results_page(state, on_save=_refresh_catalog_tabs, on_run=_on_recalculated)
 
     def _build_editable_tabs():
         return [
@@ -81,14 +82,35 @@ def _wire(
     def _changes_page():
         return build_changes_page(state, on_change=_on_changes_tab_change)
 
+    deferred: dict[int, Callable[[], pn.viewable.Viewable]] = {}
+
+    def _set_tab(index: int, builder: Callable[[], pn.viewable.Viewable]) -> None:
+        # The chart-heavy tabs are rebuilt when next shown (in a served session), so an
+        # edit only pays for the tabs on screen; their results are current either way.
+        if pn.state.curdoc is not None and tabs.active != index:
+            deferred[index] = builder
+            return
+        deferred.pop(index, None)
+        tabs[index] = (TAB_TITLES[index], builder())
+
+    def _on_active(event) -> None:
+        builder = deferred.pop(event.new, None)
+        if builder is not None:
+            tabs[event.new] = (TAB_TITLES[event.new], builder())
+
     def _rebuild_diagnostics():
-        tabs[5] = (TAB_TITLES[5], _diagnostics_page())
+        _set_tab(5, _diagnostics_page)
 
     def _rebuild_models():
-        tabs[6] = (TAB_TITLES[6], _models_page())
+        _set_tab(6, _models_page)
 
     def _rebuild_changes():
         tabs[7] = (TAB_TITLES[7], _changes_page())
+
+    def _on_recalculated():
+        # "Recalculate now" refreshed every result: the charts and model pages follow.
+        _rebuild_diagnostics()
+        _rebuild_models()
 
     def _on_model_run():
         # A run can record model-setting changes (project mode): the Changes tab follows.
@@ -160,6 +182,7 @@ def _wire(
     tabs.append((TAB_TITLES[5], _diagnostics_page()))
     tabs.append((TAB_TITLES[6], _models_page()))
     tabs.append((TAB_TITLES[7], _changes_page()))
+    tabs.param.watch(_on_active, "active")
     return tabs, _reload_all
 
 
@@ -181,13 +204,31 @@ def build_workbench(state: WorkbenchState, startup_message: Optional[str] = None
     return pn.Column(bar.view, tabs, sizing_mode="stretch_width")
 
 
+CALC_POLL_MS = 50  # how often a session folds in background simulation progress
+
+
+def start_live_calculation(state: WorkbenchState) -> None:
+    """Simulate in the shared background worker and poll it from this session (served
+    sessions only; a plain import or a test keeps the inline calculator)."""
+    if pn.state.curdoc is None:
+        return
+    state.calc.use_worker(shared_worker())
+    pn.state.add_periodic_callback(state.calc.tick, period=CALC_POLL_MS)
+
+
 def build_app() -> pn.template.BootstrapTemplate:
     state = WorkbenchState()
     init_db(DB_PATH)
+    start_live_calculation(state)
     message = open_startup_project(state)  # the most recently used project, if any
     if pn.state.curdoc is not None:  # closing the browser tab releases the project
-        pn.state.on_session_destroyed(lambda _context: state.close_project())
+        pn.state.on_session_destroyed(lambda _context: _end_session(state))
     return branded_template(build_workbench(state, startup_message=message))
+
+
+def _end_session(state: WorkbenchState) -> None:
+    state.calc.close()
+    state.close_project()
 
 
 if pn.state.curdoc is not None:  # served by `panel serve`; skipped on a plain import

@@ -2,6 +2,11 @@
 
 Deliberately has no `import panel` -- pages mutate an instance of
 WorkbenchState and call its methods; only app.py/pages/*.py talk to panel.
+
+Results are always current (R5): ``calc`` (an ``app.calc.live.LiveCalc``) recalculates
+every dependent result after each input or settings change and pushes it into
+``results`` / ``model_outputs``; ``calc.status(model)`` says whether a shown output is
+fresh or still updating (the simulation runs in the background worker when one is set).
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 import pandas as pd
 
 from app.audit import EditRecord
+from app.calc.live import LiveCalc
 from app.chart_cache import ChartBundle, build_bundle
 from app.frames import claims_to_frame, exposures_to_frame
 from app.models_service import DEFAULT_SETTINGS, ModelOutput
@@ -23,14 +29,11 @@ if TYPE_CHECKING:  # pragma: no cover
     from app.project.session import ProjectSession
 from pyre import (
     Claims,
-    ExperienceModelData,
     Exposures,
     RIContract,
     RIContractMetadata,
     RILayer,
 )
-
-STALE_TEXT = "Inputs changed since the last run — re-run pricing before saving."
 
 
 @dataclass
@@ -47,13 +50,10 @@ class WorkbenchState:
     claims_frame: Optional[pd.DataFrame] = None
     exposures_frame: Optional[pd.DataFrame] = None
     edit_log: list[EditRecord] = field(default_factory=list)
-    results_stale: bool = False
-    last_run_model_data: Optional[ExperienceModelData] = None
-    # Rating models: JSON-able settings per model, the outputs of the last run of each,
-    # and which outputs predate the latest input change.
+    # Rating models: JSON-able settings per model and the current output of each (kept
+    # current by ``calc``; a loaded version shows its saved outputs until inputs change).
     model_settings: dict[str, dict] = field(default_factory=dict)
     model_outputs: dict[str, ModelOutput] = field(default_factory=dict)
-    stale_models: set[str] = field(default_factory=set)
     # Charts: a bundle loaded from a saved version (None = draw live from state), plus
     # render-time widget choices ({view_key: {widget: value}}) saved alongside it.
     frozen_bundle: Optional[ChartBundle] = None
@@ -70,6 +70,21 @@ class WorkbenchState:
     # The project version last saved or restored (``loaded_version_id`` stays the legacy
     # ``data/workbench.db`` id, so legacy-only buttons never see a project id).
     project_version_id: Optional[int] = None
+    # The reactive calculation graph (inline unless the app gives it the worker).
+    calc: LiveCalc = field(default_factory=LiveCalc, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.calc.bind(self)
+
+    @property
+    def stale_models(self) -> set[str]:
+        """Models whose shown output is not current yet (the simulation is updating)."""
+        return self.calc.stale_models() & set(self.model_outputs)
+
+    def recalculate(self, *, force: bool = False) -> set[str]:
+        """Bring every result up to date with the current inputs (``force``: recompute
+        everything now -- "Recalculate now"). Cheap: unchanged results are memoised."""
+        return self.calc.refresh(force=force)
 
     # -- project mode --------------------------------------------------------------------
 
@@ -85,19 +100,20 @@ class WorkbenchState:
         self.project_version_id = None
         self.loaded_version_id = None
         self.results = None
-        self.results_stale = False
-        self.clear_last_run()
         self.model_outputs = {}
-        self.stale_models = set()
         self.frozen_bundle = None
         self.view_state = {}
         self.model_settings = {}
+        self.calc.attach(session)
         self.sync_from_project()
         self.notes_baseline = dict(session.working_notes())
         self.notes = {key: note.markdown for key, note in self.notes_baseline.items()}
+        self.calc.forget_pushed()
+        self.recalculate()
 
     def close_project(self) -> None:
         """Close the project; the data stays on screen as an unsaved in-memory session."""
+        self.calc.attach(None)
         if self.project is not None:
             self.project.close()
         self.project = None
@@ -139,12 +155,17 @@ class WorkbenchState:
     def update_model_settings(self, model_key: str, values: Mapping[str, Any]) -> None:
         """Change a model's settings (committed as ``setting`` events in project mode)."""
         if self.project is None:
-            self.settings_for(model_key).update(values)
-            return
-        baseline = dict(self.settings_for(model_key))
-        self.apply_project(
-            lambda p: p.update_settings(model_key, values, baseline), inputs_changed=False
-        )
+            settings = self.settings_for(model_key)
+            changed = any(settings.get(k) != v for k, v in values.items())
+            settings.update(values)
+        else:
+            baseline = dict(self.settings_for(model_key))
+            changed = bool(self.apply_project(
+                lambda p: p.update_settings(model_key, values, baseline), inputs_changed=False
+            ))
+        if changed:
+            self.frozen_bundle = None  # the live outputs move on from the saved charts
+        self.recalculate()
 
     def set_note(self, section_key: str, text: str) -> Optional[NoteRecord]:
         """Change a working note; in project mode it is committed (and so saved) first."""
@@ -216,26 +237,17 @@ class WorkbenchState:
         self.mark_inputs_changed()
 
     def mark_inputs_changed(self) -> None:
-        """Inputs changed: drop the last run; results (if any) are now stale.
+        """Inputs changed: recalculate every dependent result (R5).
 
-        With no results or run there is nothing to be stale, so a draft save still works.
+        Frozen charts give way to live ones; notes and view settings are commentary /
+        presentation and are kept.
         """
-        had_run = self.results is not None or self.last_run_model_data is not None
-        self.clear_last_run()
-        if had_run:
-            self.results_stale = True
-        # Model outputs stay visible but are marked stale; frozen charts give way to live
-        # ones. Notes and view settings are commentary/presentation and are kept.
-        self.stale_models |= set(self.model_outputs)
         self.frozen_bundle = None
+        self.recalculate()
 
     def has_layer_baseline(self) -> bool:
         """True once layer changes are audited (a layer was edited, or a version loaded)."""
         return self.original_layers is not None or self.loaded_version_id is not None
-
-    def clear_last_run(self) -> None:
-        """Forget the live run so a newly loaded/deleted version is never mixed with it."""
-        self.last_run_model_data = None
 
     def has_edits(self) -> bool:
         return bool(self.edit_log)
@@ -260,9 +272,9 @@ class WorkbenchState:
         return self.model_settings.setdefault(model_key, DEFAULT_SETTINGS[model_key]())
 
     def record_model_run(self, model_key: str, output: ModelOutput) -> None:
-        """Store a fresh run of one model; live charts now reflect it."""
+        """Show ``output`` for one model (until the next recalculation); live charts now
+        reflect it."""
         self.model_outputs[model_key] = output
-        self.stale_models.discard(model_key)
         self.frozen_bundle = None
 
     def model_runs_payload(self) -> dict[str, dict]:
@@ -284,7 +296,9 @@ class WorkbenchState:
                 "by_layer_year": self.results.by_layer_year,
                 "exposures_by_year": self.results.exposures_by_year,
             })
-        return build_bundle(self.claims, list(self.layers), outputs)
+        live = self.calc.bundle(outputs, self.claims, list(self.layers))  # memoised frames
+        return live if live is not None else build_bundle(self.claims, list(self.layers),
+                                                          outputs)
 
     def get_view(self, view_key: str, widget: str, default):
         return self.view_state.get(view_key, {}).get(widget, default)

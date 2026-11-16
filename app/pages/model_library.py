@@ -128,8 +128,9 @@ def _load_into_state(state: WorkbenchState, version_id: int) -> list[str]:
     state.contract_metadata = snapshot.contract_metadata
     state.layers = snapshot.layers
     state.loaded_version_id = version_id
-    state.clear_last_run()
-    state.results_stale = False
+    # Recalculate for the version's inputs now (any calculation for the previous inputs is
+    # dropped); the saved results, runs and charts below are shown until the next change.
+    state.recalculate()
     if by_layer_year or exposures_by_year:
         state.results = PricingResults(
             by_layer_year=pd.DataFrame(by_layer_year),
@@ -400,12 +401,10 @@ def build_model_library_page(
         if was_loaded:
             # Deleting the version currently loaded into tabs 1-3 would
             # otherwise leave those tabs' widgets (notably results.py's
-            # Export button and its cached last_run_model_data) pointing at
-            # a version_id that no longer exists -- rebuild them fresh via
-            # the same mechanism Load uses, not just this tab's own catalog.
+            # Recalculate saved version button) pointing at a version_id that no
+            # longer exists -- rebuild them fresh via the same mechanism Load
+            # uses, not just this tab's own catalog. The live results stay.
             state.loaded_version_id = None
-            state.results = None
-            state.clear_last_run()
             state.frozen_bundle = None  # its saved charts no longer exist
             state.notes_baseline = {}
         _refresh_catalog()

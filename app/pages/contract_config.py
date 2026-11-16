@@ -225,7 +225,7 @@ def build_contract_config_page(
             status.object = error
             status.alert_type = "danger"
         else:
-            status.object = "Layer edit applied. Re-run pricing to refresh results."
+            status.object = "Layer edit applied; results recalculated."
             status.alert_type = "success"
             if on_edit is not None:
                 on_edit(False)

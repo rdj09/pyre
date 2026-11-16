@@ -3,7 +3,7 @@
 import unittest
 
 from app.chart_cache import ChartBundle
-from app.models_service import DEFAULT_SETTINGS, ModelOutput
+from app.models_service import DEFAULT_SETTINGS, MODEL_KEYS, ModelOutput
 from app.notes import NoteRecord
 from app.state import WorkbenchState
 from tests.test_app_models_service import _rich_model_data
@@ -27,14 +27,14 @@ class TestModels(unittest.TestCase):
         settings["tail_factor"] = 1.2
         self.assertEqual(state.settings_for("burn_cost")["tail_factor"], 1.2)
 
-    def test_input_change_marks_run_models_stale_until_rerun(self):
+    def test_input_change_recalculates_every_model(self):
+        # Spec 5.3: outputs are recalculated on every input change, never left stale.
         state = _state()
         state.record_model_run("burn_cost", ModelOutput(headline={"x": 1.0}))
         state.mark_inputs_changed()
-        self.assertEqual(state.stale_models, {"burn_cost"})
-        self.assertIn("burn_cost", state.model_outputs)  # still shown, flagged stale
-        state.record_model_run("burn_cost", ModelOutput(headline={"x": 2.0}))
         self.assertEqual(state.stale_models, set())
+        self.assertEqual(set(state.model_outputs), set(MODEL_KEYS))
+        self.assertIn("weighted_burn_cost", state.model_outputs["burn_cost"].headline)
 
     def test_payload_carries_settings_and_encoded_outputs(self):
         state = _state()

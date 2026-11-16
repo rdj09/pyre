@@ -36,8 +36,6 @@ class TestTabWiring(unittest.TestCase):
             claims=parse_claims_csv(DEMO / "claims_demo.csv"),
             exposures=parse_exposures_csv(DEMO / "exposures_demo.csv"),
         )
-        # A prior run, so an edit has something to make stale (Ruling K amendment).
-        self.state.last_run_model_data = object()
         self.tabs = build_tabs(self.state)
 
     def test_initial_tabs(self):
@@ -56,7 +54,7 @@ class TestTabWiring(unittest.TestCase):
         self.assertIsNot(after[5], before[5])
         self.assertIs(after[3], before[3])
         self.assertEqual(len(self.state.edit_log), 1)
-        self.assertTrue(self.state.results_stale)
+        self.assertGreater(self.state.calc.refresh_count, 0)  # recalculated, never stale
 
     def test_revert_also_rebuilds_contract(self):
         browser_edit(_find(self.tabs[0], "Claims data"), 1, "cumulative_paid", 2.0)
@@ -68,3 +66,53 @@ class TestTabWiring(unittest.TestCase):
         self.assertIsNot(after[1], before[1])
         self.assertIsNot(after[2], before[2])
         self.assertIsNot(after[5], before[5])
+
+
+class TestServedSession(unittest.TestCase):
+    """In a served session the chart-heavy tabs are rebuilt when next shown, and the
+    session polls the shared background worker."""
+
+    def setUp(self):
+        import panel as pn
+        from bokeh.document import Document
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = Path(tmp.name) / "wb.db"
+        init_db(db)
+        for target in ("compare", "diagnostics", "model_library", "models", "results"):
+            patcher = mock.patch(f"app.pages.{target}.DB_PATH", db)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.state = WorkbenchState()
+        self.state.set_loaded_data(
+            claims=parse_claims_csv(DEMO / "claims_demo.csv"),
+            exposures=parse_exposures_csv(DEMO / "exposures_demo.csv"),
+        )
+        self.tabs = build_tabs(self.state)
+        token = pn.state._curdoc.set(Document())  # as if served by `panel serve`
+        self.addCleanup(pn.state._curdoc.reset, token)
+
+    def test_hidden_chart_tabs_rebuild_when_shown(self):
+        before = list(self.tabs)
+        browser_edit(_find(before[0], "Claims data"), 1, "cumulative_paid", 2.0)
+        after = list(self.tabs)
+        self.assertIsNot(after[2], before[2])  # results: rebuilt at once
+        self.assertIs(after[5], before[5])  # diagnostics: when next shown
+        self.assertIs(after[6], before[6])  # rating models: when next shown
+        self.tabs.active = 5
+        self.assertIsNot(self.tabs[5], before[5])
+        self.assertIs(self.tabs[6], before[6])
+        self.tabs.active = 6
+        self.assertIsNot(self.tabs[6], before[6])
+
+    def test_the_session_polls_the_shared_worker(self):
+        from app import main
+
+        sentinel = object()
+        with mock.patch.object(main, "shared_worker", return_value=sentinel), \
+                mock.patch.object(main.pn.state, "add_periodic_callback") as periodic:
+            main.start_live_calculation(self.state)
+        self.assertIs(self.state.calc.worker, sentinel)
+        periodic.assert_called_once_with(self.state.calc.tick, period=main.CALC_POLL_MS)
+        self.state.calc.worker = None

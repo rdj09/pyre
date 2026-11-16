@@ -19,6 +19,8 @@ schema version **1** (`PRAGMA user_version = 1`). The code lives in `app/project
     results.json        saved model results
     notes.json          the latest note per section
   cache/                derived calculation results; safe to delete
+    calc/<k2>/<key>.json     distribution fits of the calculation graph (key = SHA-256)
+    calc/<k2>/<key>.parquet  simulated ground-up losses (columns year, loss; n_years)
 ```
 
 Projects are created under `~/Documents/Freyja Projects/` by default

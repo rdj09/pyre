@@ -189,7 +189,6 @@ class TestEditAudit(unittest.TestCase):
 
     def test_revert_all_edits(self):
         s = self.state
-        s.results = PricingResults(pd.DataFrame(), pd.DataFrame())  # something to be stale
         s.original_layers = [self.layer]
         s.layers = [self.layer]
         s.claims_frame, s.claims, rec = apply_claims_edit(s.claims_frame, 0, "status", "Closed")
@@ -199,7 +198,7 @@ class TestEditAudit(unittest.TestCase):
         self.assertTrue(s.has_edits())
         s.revert_all_edits()
         self.assertFalse(s.has_edits())
-        self.assertTrue(s.results_stale)
+        self.assertGreater(s.calc.refresh_count, 0)  # the revert recalculated (R5)
         self.assertIs(s.claims, s.original_claims)
         self.assertNotEqual(s.claims_frame.at[0, "status"], "Closed")
         self.assertEqual(s.layers[0].occurrence_limit, self.layer.occurrence_limit)
@@ -248,14 +247,14 @@ class TestEditAudit(unittest.TestCase):
         _, _, rec = apply_claims_edit(self.frame, 0, "claim_in_xs_of_deductible", flipped)
         self.assertIs(rec.new_value, not current)
 
-    def test_mark_inputs_changed_only_stale_with_results(self):
+    def test_mark_inputs_changed_recalculates(self):
+        # Spec 5.3: results are always current (no results_stale flag); with nothing to
+        # price the recalculation leaves no results.
         s = WorkbenchState()
-        s.mark_inputs_changed()
-        self.assertFalse(s.results_stale)
         s.results = PricingResults(pd.DataFrame(), pd.DataFrame())
         s.mark_inputs_changed()
-        self.assertTrue(s.results_stale)
-        self.assertIsNone(s.last_run_model_data)
+        self.assertIsNone(s.results)
+        self.assertEqual(s.stale_models, set())
 
     def test_set_loaded_data_clears_entity_log(self):
         s = self.state

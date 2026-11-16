@@ -12,6 +12,7 @@ import pandas as pd
 import panel as pn
 
 from app.db import init_db, load_model_runs, load_notes, load_view_state, notes_history
+from app.models_service import MODEL_KEYS, MODEL_TITLES
 from app.pages import model_library
 from app.pages import results as results_page
 from app.pages.diagnostics import build_diagnostics_page
@@ -66,7 +67,7 @@ class _UiCase(unittest.TestCase):
     def _priced_and_saved(self, label="v1"):
         state = _state()
         results = results_page.build_results_page(state)
-        _find(results, "Button", "Run pricing").clicks += 1
+        _find(results, "Button", "Recalculate now").clicks += 1
         self._run_models(state)
         state.set_view("claims.triangle", value_type="paid")
         state.notes["burn_cost"] = "Chain ladder on volume-weighted factors."
@@ -84,7 +85,7 @@ class TestModelsTab(_UiCase):
         self.assertEqual(len(page), 4)
         for title in ("Run burn cost", "Run frequency / severity", "Run exposure rating"):
             _find(page, "Button", title).clicks += 1
-        self.assertEqual(set(state.model_outputs), {"burn_cost", "freq_sev", "exposure"})
+        self.assertEqual(set(state.model_outputs), set(MODEL_KEYS))  # all kept current
         self.assertEqual(len(calls), 3)
         self.assertTrue(state.model_outputs["exposure"].headline)
 
@@ -115,20 +116,21 @@ class TestSaveLoadRestoresView(_UiCase):
     def test_save_stores_runs_charts_views_and_notes(self):
         state = self._priced_and_saved()
         vid = state.loaded_version_id
-        self.assertEqual(set(load_model_runs(self.db, vid)),
-                         {"experience", "burn_cost", "aggregate"})
+        self.assertEqual(set(load_model_runs(self.db, vid)), set(MODEL_KEYS))
         self.assertEqual(load_view_state(self.db, vid)["claims.triangle"], {"value_type": "paid"})
         self.assertEqual(load_notes(self.db, vid)["burn_cost"].markdown,
                          "Chain ladder on volume-weighted factors.")
         self.assertEqual(state.changed_note_sections(), [])
 
-    def test_stale_model_blocks_save(self):
+    def test_save_right_after_an_input_change_saves_current_runs(self):
+        # Spec 5.3: an input change recalculates every model, so nothing blocks the save.
         state = self._priced_and_saved()
+        state.settings_for("burn_cost")["tail_factor"] = 1.3
         state.mark_inputs_changed()
-        state.results_stale = False  # isolate the model-staleness guard
-        message = results_page._save_current(state, "v2")
-        self.assertIsInstance(message, str)
-        self.assertIn("Burn cost", message)
+        vid = results_page._save_current(state, "v2")
+        self.assertIsInstance(vid, int)
+        self.assertEqual(load_model_runs(self.db, vid)["burn_cost"]["outputs"]["headline"],
+                         state.model_outputs["burn_cost"].headline)
 
     def test_loading_into_a_fresh_session_shows_the_saved_charts_and_widgets(self):
         saved = self._priced_and_saved()
@@ -201,14 +203,14 @@ class TestExport(_UiCase):
 
         state = _state()
         results = results_page.build_results_page(state)
-        _find(results, "Button", "Run pricing").clicks += 1
+        _find(results, "Button", "Recalculate now").clicks += 1
         self._run_models(state, keys=("burn_cost",))
         state.notes["burn_cost"] = "unsaved commentary"
         buffer = _find(results, "FileDownload").callback()
         book = openpyxl.load_workbook(buffer)
         self.assertIn("ModelHeadlines", book.sheetnames)
         models = {row[0] for row in book["ModelHeadlines"].iter_rows(min_row=2, values_only=True)}
-        self.assertEqual(models, {"Experience rating", "Burn cost"})
+        self.assertEqual(models, {MODEL_TITLES[k] for k in MODEL_KEYS})
         notes = list(book["Notes"].iter_rows(min_row=2, values_only=True))
         self.assertEqual(notes, [("burn_cost", "unsaved commentary", "(unsaved)", None)])
 
@@ -230,8 +232,9 @@ class TestNotesEditor(_UiCase):
     def test_editing_a_note_never_marks_results_stale(self):
         state = self._priced_and_saved()
         models = build_models_page(state)
+        count = state.calc.refresh_count
         _find(models, "TextAreaInput", "Aggregate / simulation notes (Markdown)").value = "x"
-        self.assertFalse(state.results_stale)
+        self.assertEqual(state.calc.refresh_count, count)  # commentary is not an input
         self.assertEqual(state.stale_models, set())
 
 

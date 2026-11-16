@@ -101,34 +101,72 @@ class ChartBundle:
         return self.frames.get(chart_key, pd.DataFrame())
 
 
+def claims_chart_frames(
+    claims: Claims,
+) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
+    """The claims and development chart datasets (they depend on the claims only)."""
+    frames: dict[str, pd.DataFrame] = {}
+    incurred = triangle_frames(claims, "incurred")
+    frames["claims.triangle_incurred"] = incurred["cumulative"]
+    frames["claims.triangle_paid"] = triangle_frames(claims, "paid")["cumulative"]
+    frames["claims.detail"] = claims_detail_frame(claims)
+    summary = claims_summary(claims)
+    frames["claims.by_year"] = summary["by_year"]
+    frames["claims.status"] = summary["status_counts"]
+    frames["claims.diagonal"] = diagonal_paid_vs_incurred(claims)
+    frames["development.age_to_age"] = incurred["age_to_age"]
+    frames["development.average_factors"] = incurred["average_factors"]
+    frames["development.cdf"] = cdf_frame(claims)
+    tri = Triangle.from_claims(claims, value_type="incurred")
+    fits, fit_notes = curve_fit_frame(tri)
+    ibner, ibner_notes = ibner_frame(tri)
+    frames["development.curve_fits"] = fits
+    frames["development.ibner"] = ibner
+    return frames, {"development": fit_notes + ibner_notes}
+
+
+def layer_chart_frames(
+    claims: Optional[Claims], layers: list[RILayer], by_layer_year: Optional[pd.DataFrame]
+) -> dict[str, pd.DataFrame]:
+    """The layer erosion and gross-to-ceded waterfall datasets."""
+    frames: dict[str, pd.DataFrame] = {}
+    if by_layer_year is not None and not by_layer_year.empty:
+        frames["layer.erosion"] = layer_erosion_frame(by_layer_year, layers)
+        if claims is not None:
+            frames["layer.waterfall"] = waterfall_frame(claims, by_layer_year, layers)
+    return frames
+
+
 def _input_frames(
     claims: Optional[Claims], layers: list[RILayer], by_layer_year: Optional[pd.DataFrame]
 ) -> tuple[dict[str, pd.DataFrame], dict[str, list[str]]]:
     frames: dict[str, pd.DataFrame] = {}
     notes: dict[str, list[str]] = {}
     if claims is not None:
-        incurred = triangle_frames(claims, "incurred")
-        frames["claims.triangle_incurred"] = incurred["cumulative"]
-        frames["claims.triangle_paid"] = triangle_frames(claims, "paid")["cumulative"]
-        frames["claims.detail"] = claims_detail_frame(claims)
-        summary = claims_summary(claims)
-        frames["claims.by_year"] = summary["by_year"]
-        frames["claims.status"] = summary["status_counts"]
-        frames["claims.diagonal"] = diagonal_paid_vs_incurred(claims)
-        frames["development.age_to_age"] = incurred["age_to_age"]
-        frames["development.average_factors"] = incurred["average_factors"]
-        frames["development.cdf"] = cdf_frame(claims)
-        tri = Triangle.from_claims(claims, value_type="incurred")
-        fits, fit_notes = curve_fit_frame(tri)
-        ibner, ibner_notes = ibner_frame(tri)
-        frames["development.curve_fits"] = fits
-        frames["development.ibner"] = ibner
-        notes["development"] = fit_notes + ibner_notes
-    if by_layer_year is not None and not by_layer_year.empty:
-        frames["layer.erosion"] = layer_erosion_frame(by_layer_year, layers)
-        if claims is not None:
-            frames["layer.waterfall"] = waterfall_frame(claims, by_layer_year, layers)
+        frames, notes = claims_chart_frames(claims)
+        frames = dict(frames)
+    frames.update(layer_chart_frames(claims, layers, by_layer_year))
     return frames, notes
+
+
+def assemble_bundle(
+    frames: dict[str, pd.DataFrame],
+    notes: dict[str, list[str]],
+    model_outputs: dict[str, ModelOutput],
+    source: str = "live",
+) -> ChartBundle:
+    """A bundle of the given input-derived frames plus every model output frame."""
+    frames = dict(frames)
+    for chart_key, spec in CHART_REGISTRY.items():
+        output = model_outputs.get(spec.model) if spec.model else None
+        if output is not None and spec.frame in output.frames:
+            frames[chart_key] = output.frames[spec.frame]
+    return ChartBundle(
+        frames=frames,
+        notes=dict(notes),
+        computed_at=datetime.now(timezone.utc).isoformat(),
+        source=source,
+    )
 
 
 def build_bundle(
@@ -141,16 +179,7 @@ def build_bundle(
     experience = model_outputs.get("experience")
     by_layer_year = experience.frames.get("by_layer_year") if experience else None
     frames, notes = _input_frames(claims, layers, by_layer_year)
-    for chart_key, spec in CHART_REGISTRY.items():
-        output = model_outputs.get(spec.model) if spec.model else None
-        if output is not None and spec.frame in output.frames:
-            frames[chart_key] = output.frames[spec.frame]
-    return ChartBundle(
-        frames=frames,
-        notes=notes,
-        computed_at=datetime.now(timezone.utc).isoformat(),
-        source=source,
-    )
+    return assemble_bundle(frames, notes, model_outputs, source)
 
 
 def bundle_to_payloads(bundle: ChartBundle) -> dict[str, Any]:

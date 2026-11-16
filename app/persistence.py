@@ -36,7 +36,7 @@ from app.frames import frame_from_payload
 from app.models_service import MODEL_TITLES, ModelOutput, run_model
 from app.notes import NoteRecord
 from app.service import PricingResults
-from app.state import STALE_TEXT, WorkbenchState
+from app.state import WorkbenchState
 from pyre import ExperienceModelData, RIContract
 
 
@@ -45,17 +45,15 @@ def save_project_version(
 ) -> int | str:
     """Save the open project's current state as a version; the new id or a refusal text.
 
-    Same rule as the legacy Save Version: results and model runs must match the inputs,
-    so saved inputs and saved results always agree. The version is a checkpoint of the event
-    log (cursor = last event) plus its results and the latest working notes; its export
-    folder ``versions/NNNN-label/`` is written too.
+    Results are always current, so saved inputs and saved results agree: any simulation
+    still updating is finished first (``calc.settle``). The version is a checkpoint of the
+    event log (cursor = last event) plus its results and the latest working notes; its
+    export folder ``versions/NNNN-label/`` is written too.
     """
     assert state.project is not None
-    if state.results_stale:
-        return STALE_TEXT
-    if state.stale_models:
-        names = ", ".join(MODEL_TITLES[k] for k in sorted(state.stale_models))
-        return f"Inputs changed since these models were run — re-run them before saving: {names}."
+    refusal = settle_for_save(state)
+    if refusal is not None:
+        return refusal
     version_id = state.project.save_version(
         label.strip() or "Untitled",
         parent_id=state.project_version_id,
@@ -64,6 +62,16 @@ def save_project_version(
     )
     state.project_version_id = version_id
     return version_id
+
+
+def settle_for_save(state: WorkbenchState) -> str | None:
+    """Finish any calculation still updating so a save pairs inputs with their results;
+    the refusal text if some model output still is not current (never expected)."""
+    state.calc.settle()
+    if state.stale_models:
+        names = ", ".join(MODEL_TITLES[k] for k in sorted(state.stale_models))
+        return f"These results are still updating — try again in a moment: {names}."
+    return None
 
 
 def diff_project_versions(store: Any, version_id_old: int, version_id_new: int) -> VersionDiff:
@@ -97,15 +105,13 @@ def load_project_version(state: WorkbenchState, version_id: int) -> list[str]:
     assert state.project is not None
     state.apply_project(lambda p: p.restore_version(version_id))
     problems: list[str] = []
-    state.model_outputs = {}
+    # The restore recalculated every result for the version's inputs; its saved runs are
+    # shown until the next change (they agree unless pyre's numbers moved since).
     for key, run in state.project.store.version_results(version_id).items():
         try:
             state.model_outputs[key] = ModelOutput.from_dict(run["outputs"])
         except ValueError:
             problems.append(f"Saved output of model {key!r} could not be read.")
-    state.stale_models = set()
-    state.results_stale = False
-    state.clear_last_run()
     state.frozen_bundle = None
     experience = state.model_outputs.get("experience")
     if experience is not None and "by_layer_year" in experience.frames:
@@ -113,8 +119,6 @@ def load_project_version(state: WorkbenchState, version_id: int) -> list[str]:
             by_layer_year=experience.frames["by_layer_year"],
             exposures_by_year=experience.frames.get("exposures_by_year", pd.DataFrame()),
         )
-    else:
-        state.results = None
     saved = state.project.store.notes(version_id)
     for key in sorted(saved.keys() | state.notes.keys()):
         state.set_note(key, saved[key].markdown if key in saved else "")
@@ -154,7 +158,6 @@ def load_presentation(state: WorkbenchState, path: Path, version_id: int) -> lis
     problems: list[str] = []
     state.model_settings = {}
     state.model_outputs = {}
-    state.stale_models = set()
     for key, run in load_model_runs(path, version_id).items():
         try:
             state.model_outputs[key] = ModelOutput.from_dict(run["outputs"])

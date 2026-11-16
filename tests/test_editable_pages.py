@@ -30,7 +30,7 @@ def _find(page, attr, value):
     raise AssertionError(f"{attr}={value!r} not found")
 
 
-# Prior results, so an input change has something to make stale (Ruling K amendment).
+# Prior results: an accepted input change recalculates them (R5), a rejected one not.
 _PRIOR_RESULTS = PricingResults(by_layer_year=pd.DataFrame(), exposures_by_year=pd.DataFrame())
 
 
@@ -89,7 +89,7 @@ class TestDataPage(unittest.TestCase):
         self.assertNotEqual(
             claims_to_frame(state.original_claims).at[0, "cumulative_incurred"], 777.0
         )
-        self.assertTrue(state.results_stale)
+        self.assertGreater(state.calc.refresh_count, 0)  # recalculated (R5)
         self.assertIsNot(table.value, state.claims_frame)
         browser_edit(table, 1, "cumulative_paid", 5.0)
         self.assertEqual(len(state.edit_log), 2)
@@ -104,7 +104,7 @@ class TestDataPage(unittest.TestCase):
         pd.testing.assert_frame_equal(state.claims_frame, before)
         pd.testing.assert_frame_equal(table.value, before)
         self.assertEqual(state.edit_log, [])
-        self.assertFalse(state.results_stale)
+        self.assertEqual(state.calc.refresh_count, 0)  # nothing to recalculate
 
     def test_browser_exposures_edit_logged_and_applied(self):
         state = _loaded_state()
@@ -117,7 +117,7 @@ class TestDataPage(unittest.TestCase):
         self.assertNotEqual(
             exposures_to_frame(state.original_exposures).at[0, "exposure_value"], 4321.0
         )
-        self.assertTrue(state.results_stale)
+        self.assertGreater(state.calc.refresh_count, 0)  # recalculated (R5)
         self.assertIsNot(table.value, state.exposures_frame)
 
     def test_browser_exposures_edit_rejected_leaves_state_and_restores_cell(self):
@@ -129,7 +129,7 @@ class TestDataPage(unittest.TestCase):
         pd.testing.assert_frame_equal(state.exposures_frame, before)
         pd.testing.assert_frame_equal(table.value, before)
         self.assertEqual(state.edit_log, [])
-        self.assertFalse(state.results_stale)
+        self.assertEqual(state.calc.refresh_count, 0)  # nothing to recalculate
 
     def test_edit_with_mismatched_old_rejected(self):
         state = _loaded_state()
@@ -146,7 +146,7 @@ class TestDataPage(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(state.claims_frame.at[0, "cumulative_paid"], 12345.0)
         self.assertEqual(claims_to_frame(state.claims).at[0, "cumulative_paid"], 12345.0)
-        self.assertTrue(state.results_stale)
+        self.assertGreater(state.calc.refresh_count, 0)  # recalculated (R5)
         self.assertEqual(len(state.edit_log), 1)
         self.assertIsNot(state.claims, state.original_claims)
 
@@ -155,7 +155,7 @@ class TestDataPage(unittest.TestCase):
         err = _handle_exposures_edit(state, 0, "limit", -5.0)
         self.assertIn("limit cannot be negative", err)
         self.assertEqual(state.edit_log, [])
-        self.assertFalse(state.results_stale)
+        self.assertEqual(state.calc.refresh_count, 0)  # nothing to recalculate
 
     def test_key_column_and_bad_row_rejected(self):
         state = _loaded_state()
@@ -168,7 +168,7 @@ class TestDataPage(unittest.TestCase):
         same = state.claims_frame.at[0, "cumulative_paid"]
         self.assertIsNone(_handle_claims_edit(state, 0, "cumulative_paid", same))
         self.assertEqual(state.edit_log, [])
-        self.assertFalse(state.results_stale)
+        self.assertEqual(state.calc.refresh_count, 0)  # nothing to recalculate
 
     def test_revert_restores_original(self):
         state = _loaded_state()
@@ -239,7 +239,7 @@ class TestLayers(unittest.TestCase):
         self.assertIsNone(_handle_layer_edit(state, 0, "occurrence_limit", 300_000.0))
         self.assertEqual(state.layers[0].occurrence_limit, 300_000.0)
         self.assertEqual(state.original_layers[0].occurrence_limit, 200_000.0)
-        self.assertTrue(state.results_stale)
+        self.assertGreater(state.calc.refresh_count, 0)  # recalculated (R5)
         self.assertEqual(len(state.edit_log), 1)
         _handle_layer_edit(state, 0, "occurrence_limit", 400_000.0)
         self.assertEqual(state.original_layers[0].occurrence_limit, 200_000.0)
@@ -312,7 +312,7 @@ class TestLayers(unittest.TestCase):
         self.assertIn("1", alert.object)
         self.assertEqual(len(state.layers), 1)
         self.assertEqual(state.edit_log, [])
-        self.assertFalse(state.results_stale)
+        self.assertEqual(state.calc.refresh_count, 0)  # nothing to recalculate
         self.assertEqual(calls, [])
 
     def test_successful_edit_resets_danger_alert(self):
