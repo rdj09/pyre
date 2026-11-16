@@ -15,17 +15,28 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from types import SimpleNamespace
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
 
 from app.frames import frame_from_payload, frame_to_payload
 from app.service import PricingResults, run_pricing
-from pyre import Claims, ExperienceModelData, IBNERPatternExtractor, Triangle
+from pyre import (
+    Claims,
+    ExperienceModelData,
+    Exposures,
+    IBNERPatternExtractor,
+    RIContract,
+    RIContractMetadata,
+    RILayer,
+    Triangle,
+)
+from pyre._core import GroundUpLosses, simulate_ground_up
 from pyre.enums import CurveType, FrequencyDistribution, SeverityDistribution
 from pyre.models.AggregateFeatures.aggregate_features import AggregateFeatures, ModellingAssumptions
-from pyre.models.AggregateFeatures.selections import Selections
+from pyre.models.AggregateFeatures.simulation_engine import Simulation
 from pyre.models.Experience.burn_cost import BurnCostModel, ProjectionMethods
 from pyre.models.Experience.frequency_severity import FitResult, FrequencyFit, SeverityFit
 from pyre.models.Exposure.exposure_curve_functions import (
@@ -44,6 +55,10 @@ MODEL_TITLES: dict[str, str] = {
     "aggregate": "Aggregate / simulation",
 }
 PERCENTILES = (0.5, 0.75, 0.9, 0.95, 0.99, 0.995)
+# Every simulation samples ground-up losses in chunks of this many years (the chunked
+# stream; the unchunked one differs). The background worker streams the same chunks, so a
+# progressive run equals a one-shot ``run_model("aggregate", ...)`` exactly.
+SIM_CHUNK_SIZE = 1_000
 
 
 @dataclass
@@ -94,7 +109,18 @@ def development_pattern(
     (``Triangle.get_selected_development_pattern_by_origin_year``; falls back to
     volume-weighted factors with a note if the fit fails).
     """
-    tri = Triangle.from_claims(claims, value_type="incurred")
+    return development_pattern_from_triangle(
+        Triangle.from_claims(claims, value_type="incurred"), source, tail_factor, manual
+    )
+
+
+def development_pattern_from_triangle(
+    tri: Triangle,
+    source: str,
+    tail_factor: float = 1.0,
+    manual: dict[int, float] | None = None,
+) -> tuple[dict[int, float], list[str]]:
+    """``development_pattern`` from an incurred ``Triangle`` already built."""
     origins = sorted(tri.triangle)
     if source == "none":
         return {origin: 1.0 for origin in origins}, []
@@ -182,42 +208,114 @@ def trend_indices(years, annual_rate: float, base_year: int) -> dict[int, float]
     return {int(y): (1.0 + annual_rate) ** (int(y) - base_year) for y in years}
 
 
-def _trended(settings: dict[str, Any], data: ExperienceModelData) -> tuple[
-    ExperienceModelData, dict[int, float], dict[int, float]
-]:
-    """A copy of ``data`` with the settings' trend applied (``data`` itself is untouched),
-    plus the claim and exposure multipliers per year."""
+@dataclass(frozen=True)
+class TrendSpec:
+    """The trend the burn-cost settings ask for, resolved against the data's years.
+
+    ``claim_index``/``exposure_index`` are ``None`` for no trend (both rates 0): the data
+    is then "trended" with ``ExperienceModelData``'s default (factor 1.0, base year =
+    contract inception year), which leaves every amount unchanged.
+    ``claim_multiplier``/``exposure_multiplier`` are the per-year factors applied.
+    """
+
+    base_year: int
+    claim_index: Optional[dict[int, float]]
+    exposure_index: Optional[dict[int, float]]
+    claim_multiplier: dict[int, float]
+    exposure_multiplier: dict[int, float]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "base_year": self.base_year,
+            "claim_index": self.claim_index,
+            "exposure_index": self.exposure_index,
+        }
+
+    def trending(self) -> Any:
+        """The ``Trending`` object ``ExperienceModelData`` would hold for this trend."""
+        from pyre.models.trending import Trending
+
+        if self.claim_index is None or self.exposure_index is None:
+            default = {year: 1.0 for year in range(self.base_year - 10, self.base_year + 1)}
+            return Trending(
+                exposure_trend_factors=default, claim_trend_factors=default,
+                base_year=self.base_year,
+            )
+        return Trending(
+            exposure_trend_factors=self.exposure_index,
+            claim_trend_factors=self.claim_index,
+            base_year=self.base_year,
+        )
+
+
+def trend_spec(settings: Mapping[str, Any], years: Sequence[int], inception_year: int) -> TrendSpec:
+    """The burn-cost settings' trend for data covering ``years``."""
     claim_rate, exposure_rate = float(settings["claim_trend"]), float(settings["exposure_trend"])
-    claim_years = {c.claims_meta_data.modelling_year for c in data.claims.claims}
-    years = sorted(claim_years | set(data.exposures.modelling_years))
-    base = int(settings["trend_base_year"]) or max(years)
+    years = sorted({int(y) for y in years})
     no_trend = {y: 1.0 for y in years}
     if claim_rate == 0.0 and exposure_rate == 0.0:
-        return data, no_trend, dict(no_trend)
-    trended = ExperienceModelData(
-        claims=data.claims, exposures=data.exposures, ri_contract=data.ri_contract
-    )
+        return TrendSpec(inception_year, None, None, no_trend, dict(no_trend))
+    base = int(settings["trend_base_year"]) or max(years)
     claim_idx = trend_indices([*years, base], claim_rate, base)
     exposure_idx = trend_indices([*years, base], exposure_rate, base)
-    trended.update_trend_factors(
-        exposure_trend_factors=exposure_idx, claim_trend_factors=claim_idx, base_year=base
-    )
-    return (
-        trended,
+    return TrendSpec(
+        base,
+        claim_idx,
+        exposure_idx,
         {y: 1.0 / claim_idx[y] for y in years},
         {y: 1.0 / exposure_idx[y] for y in years},
     )
 
 
-def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
-    data, claim_trend, exposure_trend = _trended(settings, data)
-    layers = list(data.ri_contract.layers)
-    layer_id = settings["layer_id"] if settings["layer_id"] is not None else layers[0].layer_id
-    years = list(data.exposures.modelling_years)
-    pattern, notes = development_pattern(
-        data.claims, settings["dev_source"], float(settings["tail_factor"]),
-        _year_map(settings["manual_dev"]),
+def data_years(claims: Claims, exposures: Exposures) -> list[int]:
+    """Every modelling year of the claims and the exposures."""
+    claim_years = {c.claims_meta_data.modelling_year for c in claims.claims}
+    return sorted(claim_years | set(exposures.modelling_years))
+
+
+def _trended(settings: dict[str, Any], data: ExperienceModelData) -> tuple[
+    ExperienceModelData, dict[int, float], dict[int, float]
+]:
+    """A copy of ``data`` with the settings' trend applied (``data`` itself is untouched),
+    plus the claim and exposure multipliers per year."""
+    spec = trend_spec(
+        settings, data_years(data.claims, data.exposures),
+        data.ri_contract.contract_meta_data.inception_date.year,
     )
+    if spec.claim_index is None:
+        return data, spec.claim_multiplier, spec.exposure_multiplier
+    trended = ExperienceModelData(
+        claims=data.claims, exposures=data.exposures, ri_contract=data.ri_contract
+    )
+    trended.update_trend_factors(
+        exposure_trend_factors=spec.exposure_index, claim_trend_factors=spec.claim_index,
+        base_year=spec.base_year,
+    )
+    return trended, spec.claim_multiplier, spec.exposure_multiplier
+
+
+def burn_cost_layer_id(settings: Mapping[str, Any], layers: Sequence[RILayer]) -> Any:
+    """The layer the burn-cost settings select (the first layer when unset)."""
+    return settings["layer_id"] if settings["layer_id"] is not None else layers[0].layer_id
+
+
+def burn_cost_output(
+    settings: Mapping[str, Any],
+    layer_id: Any,
+    years: Sequence[int],
+    layer_claims: Mapping[int, Mapping[str, Any]],
+    exposures_agg: Mapping[int, Mapping[str, float]],
+    pattern: Mapping[int, float],
+    pattern_notes: Sequence[str],
+    claim_trend: Mapping[int, float],
+    exposure_trend: Mapping[int, float],
+    triangle: Triangle,
+) -> ModelOutput:
+    """One layer's burn cost from its (trended) per-year claim aggregates
+    (``ExperienceModelData.aggregate_subject_contract_claims[layer_id]``), the trended
+    exposure aggregates, the development pattern and the incurred triangle (ultimates)."""
+    notes = list(pattern_notes)
+    years = list(years)
     method_by_year = _year_map(settings["method_by_year"], str)
     methods = {y: ProjectionMethods[method_by_year.get(y, settings["method"])] for y in years}
     explicit_weights = _year_map(settings["weights"])
@@ -226,16 +324,19 @@ def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> Model
     a_priori = {y: a_priori_by_year.get(y, float(settings["a_priori"])) for y in years}
     dev = {y: pattern.get(y, 1.0) for y in years}
 
-    model = BurnCostModel(data, layer_id, weights, methods, dev, a_priori)
+    view = SimpleNamespace(
+        exposures=SimpleNamespace(modelling_years=years),
+        aggregate_subject_contract_claims={layer_id: layer_claims},
+        aggregate_exposures=exposures_agg,
+    )
+    model = BurnCostModel(view, layer_id, weights, methods, dev, a_priori)  # type: ignore[arg-type]
     burn = model.calculate_burn_cost()
-    claims_agg = data.aggregate_subject_contract_claims.get(layer_id, {})
-    exposures_agg = data.aggregate_exposures
     rows = []
     for year in sorted(burn):
         earned = exposures_agg[year]["earned"]
         rows.append({
             "modelling_year": year,
-            "latest_incurred": float(claims_agg[year].get("latest_incurred", 0.0)),
+            "latest_incurred": float(layer_claims[year].get("latest_incurred", 0.0)),
             "earned": float(earned),
             "dev_factor": dev[year],
             "method": methods[year].name,
@@ -253,8 +354,7 @@ def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> Model
     if by_year.empty:
         return ModelOutput(notes=notes + [f"Layer {layer_id}: no years with claims and exposure."])
 
-    tri = Triangle.from_claims(data.claims, value_type="incurred")
-    diagonal = tri.get_latest_diagonal()
+    diagonal = triangle.get_latest_diagonal()
     ultimates = pd.DataFrame(
         [(o, diagonal[o], pattern.get(o, 1.0), diagonal[o] * pattern.get(o, 1.0))
          for o in sorted(diagonal)],
@@ -273,6 +373,21 @@ def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> Model
     )
 
 
+def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+    data, claim_trend, exposure_trend = _trended(settings, data)
+    layer_id = burn_cost_layer_id(settings, list(data.ri_contract.layers))
+    tri = Triangle.from_claims(data.claims, value_type="incurred")
+    pattern, notes = development_pattern_from_triangle(
+        tri, settings["dev_source"], float(settings["tail_factor"]),
+        _year_map(settings["manual_dev"]),
+    )
+    return burn_cost_output(
+        settings, layer_id, list(data.exposures.modelling_years),
+        data.aggregate_subject_contract_claims.get(layer_id, {}), data.aggregate_exposures,
+        pattern, notes, claim_trend, exposure_trend, tri,
+    )
+
+
 # --- frequency / severity ---------------------------------------------------------------
 
 
@@ -286,23 +401,50 @@ def _freq_sev_defaults() -> dict[str, Any]:
     }
 
 
-def _ibner(data: ExperienceModelData, use_ibner: bool, notes: list[str]) -> dict[int, float]:
-    pattern = {year: 1.0 for year in data.trended_claims.modelling_years}
+def raw_ibner(claims: Claims) -> tuple[Optional[dict[int, float]], Optional[str]]:
+    """``(IBNER pattern, None)`` from the claims' incurred triangle, or ``(None, error
+    type name)`` when it cannot be extracted."""
+    try:
+        tri = Triangle.from_claims(claims, value_type="incurred")
+        return dict(IBNERPatternExtractor(triangle=tri).get_IBNER_pattern()), None
+    except Exception as exc:
+        return None, type(exc).__name__
+
+
+def ibner_for(
+    trended_claims: Claims,
+    raw: tuple[Optional[dict[int, float]], Optional[str]],
+    use_ibner: bool,
+    notes: list[str],
+) -> dict[int, float]:
+    """The IBNER factors a fit uses: 1.0 per modelling year, the extracted pattern on top
+    when ``use_ibner`` (a note when it is unavailable)."""
+    pattern = {year: 1.0 for year in trended_claims.modelling_years}
     if use_ibner:
-        try:
-            tri = Triangle.from_claims(data.claims, value_type="incurred")
-            pattern.update(IBNERPatternExtractor(triangle=tri).get_IBNER_pattern())
-        except Exception as exc:
-            notes.append(f"IBNER pattern unavailable ({type(exc).__name__}); using 1.0.")
+        found, error = raw
+        if found is None:
+            notes.append(f"IBNER pattern unavailable ({error}); using 1.0.")
+        else:
+            pattern.update(found)
     return pattern
 
 
-def _claim_counts(data: ExperienceModelData) -> dict[int, int]:
-    counts = {year: 0 for year in data.exposures.modelling_years}
-    for claim in data.trended_claims.claims:
+def _ibner(data: ExperienceModelData, use_ibner: bool, notes: list[str]) -> dict[int, float]:
+    raw = raw_ibner(data.claims) if use_ibner else (None, None)
+    return ibner_for(data.trended_claims, raw, use_ibner, notes)
+
+
+def claim_counts(trended_claims: Claims, exposure_years: Sequence[int]) -> dict[int, int]:
+    """Claims per modelling year: every exposure year (0 when claim-free) plus claim years."""
+    counts = {year: 0 for year in exposure_years}
+    for claim in trended_claims.claims:
         year = claim.claims_meta_data.modelling_year
         counts[year] = counts.get(year, 0) + 1
     return counts
+
+
+def _claim_counts(data: ExperienceModelData) -> dict[int, int]:
+    return claim_counts(data.trended_claims, list(data.exposures.modelling_years))
 
 
 def _severity_cdf(fit: FitResult, x: float) -> float:
@@ -334,17 +476,33 @@ def _fit_each(fitter: Callable[[Any], list[FitResult]], names: list[str], enum, 
     return fits
 
 
-def _run_freq_sev(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+def _trended_view(trended_claims: Claims, exposure_years: Sequence[int]) -> Any:
+    """The two attributes the pyre fitters read from an ``ExperienceModelData``."""
+    return SimpleNamespace(
+        trended_claims=trended_claims,
+        exposures=SimpleNamespace(modelling_years=list(exposure_years)),
+    )
+
+
+def freq_sev_output(
+    settings: Mapping[str, Any],
+    trended_claims: Claims,
+    exposure_years: Sequence[int],
+    raw: tuple[Optional[dict[int, float]], Optional[str]],
+) -> ModelOutput:
+    """The frequency/severity model page: the chosen distributions fitted to the trended
+    claims (IBNER-projected when ``use_ibner``) and the claim counts per year."""
     notes: list[str] = []
-    ibner = _ibner(data, bool(settings["use_ibner"]), notes)
+    ibner = ibner_for(trended_claims, raw, bool(settings["use_ibner"]), notes)
+    view = _trended_view(trended_claims, exposure_years)
     severities = sorted(
         c.capped_claim_development_history.latest_incurred
         * ibner.get(c.claims_meta_data.modelling_year, 1.0)
-        for c in data.trended_claims.claims
+        for c in trended_claims.claims
     )
-    counts = _claim_counts(data)
+    counts = claim_counts(trended_claims, exposure_years)
     sev_fits = _fit_each(
-        lambda d: SeverityFit([d], data, ibner).fit(), settings["severity"],
+        lambda d: SeverityFit([d], view, ibner).fit(), settings["severity"],
         SeverityDistribution, notes, "Severity",
     )
     freq_fits = _fit_each(
@@ -410,6 +568,12 @@ def _run_freq_sev(settings: dict[str, Any], data: ExperienceModelData) -> ModelO
     )
 
 
+def _run_freq_sev(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+    raw = raw_ibner(data.claims) if settings["use_ibner"] else (None, None)
+    return freq_sev_output(settings, data.trended_claims, list(data.exposures.modelling_years),
+                           raw)
+
+
 # --- exposure rating --------------------------------------------------------------------
 
 
@@ -440,7 +604,7 @@ def empirical_exposure_curve(sizes: list[float], mpl: float, points: int = 50) -
 
 
 def _fit_exposure_parameters(
-    curve: ExposureCurveType, settings: dict[str, Any], data: ExperienceModelData
+    curve: ExposureCurveType, settings: Mapping[str, Any], claims: Claims
 ) -> tuple[dict, pd.DataFrame, float]:
     """Fit ``curve`` to the claims' empirical exposure curve; returns params, data, R-squared.
 
@@ -448,7 +612,7 @@ def _fit_exposure_parameters(
     """
     from pyre.models.Exposure.exposure_curve_fitting import ExposureCurveFitter
 
-    sizes = [c.capped_claim_development_history.latest_incurred for c in data.claims.claims]
+    sizes = [c.capped_claim_development_history.latest_incurred for c in claims.claims]
     mpl = float(settings["fit_mpl"]) or max(sizes, default=0.0)
     empirical = empirical_exposure_curve(sizes, mpl)
     if empirical.empty:
@@ -471,7 +635,7 @@ def _fit_exposure_parameters(
     )
 
 
-def exposure_curve_parameters(settings: dict[str, Any]) -> tuple[ExposureCurveType, dict]:
+def exposure_curve_parameters(settings: Mapping[str, Any]) -> tuple[ExposureCurveType, dict]:
     curve = ExposureCurveType[settings["curve"]]
     if curve == ExposureCurveType.MBBEFD:
         return curve, {"curve": float(settings["mbbefd_c"])}
@@ -487,43 +651,89 @@ def exposure_curve_parameters(settings: dict[str, Any]) -> tuple[ExposureCurveTy
     }
 
 
-def _run_exposure(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+@dataclass
+class ExposureCurveChoice:
+    """The exposure curve and parameters a run uses (manual, or fitted to the claims)."""
+
+    curve: ExposureCurveType
+    params: dict
+    extra_frames: dict[str, pd.DataFrame] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    fit_headline: dict[str, float] = field(default_factory=dict)
+
+    def identity(self) -> dict[str, Any]:
+        """What downstream results depend on (hashable as JSON)."""
+        return {"curve": self.curve.name, "params": self.params}
+
+
+def exposure_curve_choice(
+    settings: Mapping[str, Any], claims: Optional[Claims]
+) -> ExposureCurveChoice:
     curve, params = exposure_curve_parameters(settings)
-    notes: list[str] = []
-    extra_frames: dict[str, pd.DataFrame] = {}
-    fit_headline: dict[str, float] = {}
+    choice = ExposureCurveChoice(curve, params)
     if settings["parameter_source"] == "fitted":
         try:
-            params, extra_frames["empirical_curve"], r2 = _fit_exposure_parameters(
-                curve, settings, data
+            if claims is None:
+                raise ValueError("no claims loaded")
+            choice.params, choice.extra_frames["empirical_curve"], r2 = _fit_exposure_parameters(
+                curve, settings, claims
             )
-            fit_headline["fit_r_squared"] = r2
-            notes.append(
+            choice.fit_headline["fit_r_squared"] = r2
+            choice.notes.append(
                 f"{curve.name} parameters fitted to the claims' empirical exposure curve "
-                f"(R-squared {r2:.3f}): {json.dumps(params, sort_keys=True)}."
+                f"(R-squared {r2:.3f}): {json.dumps(choice.params, sort_keys=True)}."
             )
         except ImportError:
-            notes.append("Fitting needs the curve-fitting extra "
-                         "(pip install -e \".[curve-fitting]\"); using the manual parameters.")
+            choice.notes.append("Fitting needs the curve-fitting extra "
+                                "(pip install -e \".[curve-fitting]\"); using the manual "
+                                "parameters.")
         except Exception as exc:
-            notes.append(f"Exposure curve fit failed ({type(exc).__name__}: {exc}); "
-                         "using the manual parameters.")
+            choice.notes.append(f"Exposure curve fit failed ({type(exc).__name__}: {exc}); "
+                                "using the manual parameters.")
+    return choice
+
+
+def exposure_layer_shares(
+    exposures: Exposures, metadata: RIContractMetadata, layer: RILayer, choice: ExposureCurveChoice
+) -> dict[str, float]:
+    """``{exposure_id: share}`` of one layer (layers are rated independently)."""
+    model = ExposureModel(
+        exposures, RIContract(contract_meta_data=metadata, layers=[layer]), choice.curve,
+        choice.params,
+    )
+    return {
+        exposure_id: by_layer[layer.layer_id]
+        for exposure_id, by_layer in model.calculate_all_shares().items()
+    }
+
+
+def exposure_output(
+    settings: Mapping[str, Any],
+    exposures: Exposures,
+    layers: Sequence[RILayer],
+    shares_by_layer: Mapping[int, Mapping[str, float]],
+    choice: ExposureCurveChoice,
+) -> ModelOutput:
+    """The exposure-rating model output from each layer's shares (``layers`` in contract
+    order, as ``ExposureModel.calculate_all_shares`` lists them)."""
+    curve, params = choice.curve, choice.params
+    notes = list(choice.notes)
     elr = float(settings["expected_loss_ratio"])
-    model = ExposureModel(data.exposures, data.ri_contract, curve, params)
-    shares = model.calculate_all_shares()
-    names = {layer.layer_id: layer.layer_name for layer in data.ri_contract.layers}
-    values = {e.exposure_meta.exposure_id: e.exposure_values.exposure_value for e in data.exposures}
+    names = {layer.layer_id: layer.layer_name for layer in layers}
+    values = {e.exposure_meta.exposure_id: e.exposure_values.exposure_value for e in exposures}
     share_rows = [
         {
             "exposure_id": exposure_id,
-            "layer_id": layer_id,
-            "layer_name": names[layer_id],
+            "layer_id": layer.layer_id,
+            "layer_name": names[layer.layer_id],
             "exposure_value": values[exposure_id],
-            "share": share,
-            "rating_cost": share * values[exposure_id] * elr,
+            "share": shares_by_layer[layer.layer_id][exposure_id],
+            "rating_cost": shares_by_layer[layer.layer_id][exposure_id]
+            * values[exposure_id] * elr,
         }
-        for exposure_id, by_layer in shares.items()
-        for layer_id, share in by_layer.items()
+        for exposure_id in values
+        for layer in layers
+        if exposure_id in shares_by_layer.get(layer.layer_id, {})
     ]
     shares_frame = pd.DataFrame(share_rows, columns=[
         "exposure_id", "layer_id", "layer_name", "exposure_value", "share", "rating_cost",
@@ -546,15 +756,26 @@ def _run_exposure(settings: dict[str, Any], data: ExperienceModelData) -> ModelO
     else:
         curve_frame["ilf"] = float("nan")
         notes.append(f"No ILF: the curve is zero at base position {base}.")
-    headline = {"total_rating_cost": float(by_layer["rating_cost"].sum()), **fit_headline}
+    headline = {"total_rating_cost": float(by_layer["rating_cost"].sum()), **choice.fit_headline}
     for _, row in by_layer.iterrows():
         headline[f"rating_cost[{row['layer_name']}]"] = float(row["rating_cost"])
     return ModelOutput(
         frames={"shares": shares_frame, "by_layer": by_layer, "curve": curve_frame,
-                **extra_frames},
+                **choice.extra_frames},
         headline=headline,
         notes=notes,
     )
+
+
+def _run_exposure(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+    choice = exposure_curve_choice(settings, data.claims)
+    layers = list(data.ri_contract.layers)
+    metadata = data.ri_contract.contract_meta_data
+    shares = {
+        layer.layer_id: exposure_layer_shares(data.exposures, metadata, layer, choice)
+        for layer in layers
+    }
+    return exposure_output(settings, data.exposures, layers, shares, choice)
 
 
 # --- aggregate / simulation -------------------------------------------------------------
@@ -582,63 +803,122 @@ _ASSUMPTION_FIELDS = (
     "investment_yield", "acquisition_cost_ratio", "brokerage_cost_ratio",
     "mean_payment_duration_years", "profit_commission_rate",
 )
+SIM_HISTOGRAM_BINS = 30
 
 
-def _run_aggregate(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
-    notes: list[str] = []
-    ibner = _ibner(data, bool(settings["use_ibner"]), notes)
-    exposure_model = ExposureModel(
-        data.exposures, data.ri_contract, ExposureCurveType.RIEBESELL, {}
-    )  # required by AggregateFeatures' signature but not yet used by its run
+def modelling_assumptions(settings: Mapping[str, Any]) -> ModellingAssumptions:
+    return ModellingAssumptions(**{k: settings[k] for k in _ASSUMPTION_FIELDS})
+
+
+def assumption_values(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The aggregate settings that only re-price (never re-sample) the simulation."""
+    return {k: settings[k] for k in _ASSUMPTION_FIELDS}
+
+
+def fit_simulation_distributions(
+    trended_claims: Claims, exposure_years: Sequence[int], ibner: Mapping[int, float]
+) -> tuple[FitResult, FitResult]:
+    """``(frequency, severity)``: the lowest-AIC fits ``AggregateFeatures`` simulates from."""
     features = AggregateFeatures(
-        experience_data=data,
-        exposure_data=exposure_model,
-        selections=Selections(experience_data=data, exposure_data=exposure_model),
-        assumptions=ModellingAssumptions(**{k: settings[k] for k in _ASSUMPTION_FIELDS}),
-        ibner_dev_pattern=ibner,
+        experience_data=_trended_view(trended_claims, exposure_years),  # type: ignore[arg-type]
+        exposure_data=None,  # type: ignore[arg-type]  # accepted, unused by the fit
+        selections=None,  # type: ignore[arg-type]
+        assumptions=None,  # type: ignore[arg-type]
+        ibner_dev_pattern=dict(ibner),
     )
-    simulation = features.simulate(int(settings["n_simulations"]), settings["random_seed"])
-    out = simulation.output()
-    names = {layer.layer_id: layer.layer_name for layer in data.ri_contract.layers}
-    results = pd.DataFrame(
+    return features.fit_distributions()
+
+
+def simulate_ground_up_losses(
+    frequency: FitResult, severity: FitResult, n_simulations: int, seed: Optional[int]
+) -> GroundUpLosses:
+    """The chunked ground-up simulation (``SIM_CHUNK_SIZE``) every aggregate run uses."""
+    return simulate_ground_up(
+        frequency.distribution.name, frequency.parameters,
+        severity.distribution.name, severity.parameters,
+        int(n_simulations), seed, SIM_CHUNK_SIZE,
+    )
+
+
+def layer_simulation(
+    ground_up: GroundUpLosses,
+    metadata: RIContractMetadata,
+    layer: RILayer,
+    assumptions: ModellingAssumptions,
+) -> Simulation:
+    """One layer applied to the ground-up losses (no re-sampling)."""
+    layer.loss_to_layer_fn(0.0)  # fail early on a layer that cannot be evaluated
+    return Simulation.from_ground_up(
+        ground_up, RIContract(contract_meta_data=metadata, layers=[layer]), assumptions
+    )
+
+
+def layer_simulation_result(sim: Simulation, layer: RILayer) -> dict[str, Any]:
+    """One layer's simulated results: the pricing figures of ``Simulation.output()`` plus
+    the ceded-loss mean, standard error, percentiles and histogram."""
+    lid = layer.layer_id
+    out = sim.output()
+    losses = np.asarray(sim.ceded_losses[lid], dtype=float)
+    n = int(losses.size)
+    counts, edges = np.histogram(losses, bins=SIM_HISTOGRAM_BINS)
+    return {
+        "layer_id": lid,
+        "layer_name": layer.layer_name,
+        "n": n,
+        "loss_cost": out.loss_cost[lid],
+        "required_capital": out.required_capital[lid],
+        "required_premium": out.required_premium_layer[lid],
+        "investment_return": out.investment_return.get(lid, 0.0),
+        "profit_commission": out.profit_commission.get(lid, 0.0),
+        "reinstatement_premium_factor": out.reinstatement_premium_factor.get(lid, 0.0),
+        "std_error": float(losses.std(ddof=1) / math.sqrt(n)) if n > 1 else 0.0,
+        "percentiles": [(p, float(np.quantile(losses, p))) for p in PERCENTILES] if n else [],
+        "histogram": [
+            (float(edges[i]), float(edges[i + 1]), int(counts[i])) for i in range(len(counts))
+        ] if n else [],
+    }
+
+
+def aggregate_output(
+    settings: Mapping[str, Any],
+    layers: Sequence[RILayer],
+    results: Mapping[int, Mapping[str, Any]],
+    frequency: FitResult,
+    severity: FitResult,
+    fit_notes: Sequence[str] = (),
+) -> ModelOutput:
+    """The aggregate model output from each layer's ``layer_simulation_result`` (``layers``
+    in contract order: the programme premium sums them in that order)."""
+    notes = list(fit_notes)
+    lids = sorted(results)
+    frame = pd.DataFrame(
         [
-            {
-                "layer_id": lid,
-                "layer_name": names.get(lid, str(lid)),
-                "loss_cost": out.loss_cost[lid],
-                "required_capital": out.required_capital[lid],
-                "required_premium": out.required_premium_layer[lid],
-                "investment_return": out.investment_return.get(lid, 0.0),
-                "profit_commission": out.profit_commission.get(lid, 0.0),
-                "reinstatement_premium_factor": out.reinstatement_premium_factor.get(lid, 0.0),
-            }
-            for lid in sorted(out.loss_cost)
+            {key: results[lid][key] for key in (
+                "layer_id", "layer_name", "loss_cost", "required_capital", "required_premium",
+                "investment_return", "profit_commission", "reinstatement_premium_factor",
+            )}
+            for lid in lids
         ]
     )
-    hist_rows, pct_rows = [], []
-    for lid, losses in sorted(simulation.ceded_losses.items()):
-        counts, edges = np.histogram(losses, bins=30)
-        hist_rows += [
-            (lid, float(edges[i]), float(edges[i + 1]), int(counts[i])) for i in range(len(counts))
-        ]
-        pct_rows += [(lid, p, float(np.quantile(losses, p))) for p in PERCENTILES]
-    headline = {"required_premium_programme": float(out.required_premium_programme)}
-    for _, row in results.iterrows():
-        headline[f"loss_cost[{row['layer_name']}]"] = float(row["loss_cost"])
-        headline[f"required_premium[{row['layer_name']}]"] = float(row["required_premium"])
-        headline[f"reinstatement_premium_factor[{row['layer_name']}]"] = float(
-            row["reinstatement_premium_factor"]
+    hist_rows = [(lid, *row) for lid in lids for row in results[lid]["histogram"]]
+    pct_rows = [(lid, p, v) for lid in lids for p, v in results[lid]["percentiles"]]
+    programme = sum(results[layer.layer_id]["required_premium"] for layer in layers)
+    headline = {"required_premium_programme": float(programme)}
+    for lid in lids:
+        name = results[lid]["layer_name"]
+        headline[f"loss_cost[{name}]"] = float(results[lid]["loss_cost"])
+        headline[f"required_premium[{name}]"] = float(results[lid]["required_premium"])
+        headline[f"reinstatement_premium_factor[{name}]"] = float(
+            results[lid]["reinstatement_premium_factor"]
         )
-    freq_fit, sev_fit = simulation.frequency_fit, simulation.severity_fit
-    assert freq_fit is not None and sev_fit is not None  # simulate() always fits both
     notes.append(
-        f"Frequency: {freq_fit.distribution.name}, severity: "
-        f"{sev_fit.distribution.name} (lowest AIC); "
+        f"Frequency: {frequency.distribution.name}, severity: "
+        f"{severity.distribution.name} (lowest AIC); "
         f"{settings['n_simulations']} simulations, seed {settings['random_seed']}."
     )
     return ModelOutput(
         frames={
-            "results": results,
+            "results": frame,
             "loss_histogram": pd.DataFrame(
                 hist_rows, columns=["layer_id", "bin_left", "bin_right", "count"]
             ),
@@ -647,6 +927,29 @@ def _run_aggregate(settings: dict[str, Any], data: ExperienceModelData) -> Model
         headline=headline,
         notes=notes,
     )
+
+
+def _run_aggregate(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
+    notes: list[str] = []
+    ibner = _ibner(data, bool(settings["use_ibner"]), notes)
+    frequency, severity = fit_simulation_distributions(
+        data.trended_claims, list(data.exposures.modelling_years), ibner
+    )
+    layers = list(data.ri_contract.layers)
+    for layer in layers:  # fail before sampling on a layer that cannot be evaluated
+        layer.loss_to_layer_fn(0.0)
+    ground_up = simulate_ground_up_losses(
+        frequency, severity, settings["n_simulations"], settings["random_seed"]
+    )
+    assumptions = modelling_assumptions(settings)
+    metadata = data.ri_contract.contract_meta_data
+    results = {
+        layer.layer_id: layer_simulation_result(
+            layer_simulation(ground_up, metadata, layer, assumptions), layer
+        )
+        for layer in layers
+    }
+    return aggregate_output(settings, layers, results, frequency, severity, notes)
 
 
 DEFAULT_SETTINGS: dict[str, Callable[[], dict[str, Any]]] = {
