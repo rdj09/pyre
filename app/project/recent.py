@@ -20,6 +20,7 @@ PROJECTS_ENV = "FREYJA_PROJECTS_DIR"
 RECENT_FILE = "recent.json"
 MAX_RECENT = 10
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_NOT_IN_NAMES = frozenset('<>:"|?*')  # reserved in Windows file names
 
 
 def config_dir() -> Path:
@@ -45,12 +46,19 @@ def check_location(path: Path | str) -> Path:
 
 def project_path(name: str, folder: Optional[Path | str] = None) -> Path:
     """``<folder>/<name>.freyja`` (folder defaults to ``default_projects_dir()``)."""
-    if not name.strip():
+    name = name.strip()
+    if not name:
         raise ProjectError("Give the project a name.")
     if any(sep in name for sep in ("/", "\\")):
         raise ProjectError("A project name cannot contain / or \\.")
+    # One plain folder name, valid on Windows too: "." would land beside ``folder``
+    # (``<folder>.freyja``) and "C:x" on another drive.
+    if name in (".", "..") or any(c in _NOT_IN_NAMES or ord(c) < 32 for c in name):
+        raise ProjectError(
+            'A project name cannot be "." or "..", or contain any of < > : " | ? *.'
+        )
     base = Path(folder).expanduser() if folder else default_projects_dir()
-    return check_location(base / name.strip())
+    return check_location(base / name)
 
 
 def recent_projects() -> list[Path]:

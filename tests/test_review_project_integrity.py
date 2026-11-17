@@ -365,5 +365,18 @@ class TestReplayRules(_Tmp):
         self.assert_persisted()
 
 
+class TestProjectNames(_Tmp):
+    def test_a_name_is_one_portable_folder_name(self):
+        from app.project.recent import project_path
+        from app.project.store import ProjectError
+
+        base = self.tmp / "Freyja Projects"
+        self.assertEqual(project_path(" Acme 2027 ", base), (base / "Acme 2027.freyja").resolve())
+        for bad in (".", " . ", "..", "C:renewal", "a:b", "what?", "x*", "a|b", 'q"', "<x>",
+                    "tab\there"):
+            with self.subTest(name=bad), self.assertRaises(ProjectError):
+                project_path(bad, base)
+
+
 if __name__ == "__main__":
     unittest.main()
