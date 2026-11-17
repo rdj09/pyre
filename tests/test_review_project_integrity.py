@@ -3,11 +3,17 @@ calculation keys derived from it (spec sections 3 and 5)."""
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
 
 from app.project.session import ProjectSession
+from app.project.store import LOCK_NAME, ProjectStore
 from app.state import WorkbenchState
 from tests.calc_data import demo_inputs
 
@@ -68,6 +74,42 @@ class TestCalculationKeysAcrossProjects(_Tmp):
         self.assertNotEqual(ka["claims"], kb["claims"])  # same seqs, different edits
         self.assertEqual(ka["claims"], kc["claims"])  # same content: same key
         self.assertEqual(ka["exposures"], kb["exposures"])
+
+
+class TestLockOfALiveOwner(_Tmp):
+    """Another live Freyja process on this machine holds ``project.lock``. Opening the
+    project here (in-app Open/Recent, or ``python -m app.project info|export``) warns; it
+    must not take the lock over, or closing it here would delete the owner's lock and the
+    desktop launcher's one-instance-per-project guard would let a third window in."""
+
+    def test_a_second_opener_warns_and_leaves_the_owners_lock(self):
+        from desktop.launcher import project_in_use
+
+        with ProjectStore.create(self.tmp / "p.freyja", "p") as store:
+            path = store.path
+        self.assertFalse((path / LOCK_NAME).exists())
+        owner = {"pid": os.getppid(), "host": socket.gethostname(), "user": "owner"}
+        (path / LOCK_NAME).write_text(json.dumps(owner), encoding="utf-8")
+
+        second = ProjectStore.open(path)
+        self.assertIn("another Freyja window", second.lock_warning)
+        self.assertEqual(json.loads((path / LOCK_NAME).read_text())["pid"], os.getppid())
+        second.close()
+        self.assertTrue((path / LOCK_NAME).exists())
+        self.assertEqual(json.loads((path / LOCK_NAME).read_text())["pid"], os.getppid())
+        self.assertIsNotNone(project_in_use(path))  # a third window is still refused
+
+    def test_cli_info_does_not_release_the_owners_lock(self):
+        from app.project.__main__ import main
+
+        with ProjectStore.create(self.tmp / "p.freyja", "p") as store:
+            path = store.path
+        self.assertFalse((path / LOCK_NAME).exists())
+        owner = {"pid": os.getppid(), "host": socket.gethostname(), "user": "owner"}
+        (path / LOCK_NAME).write_text(json.dumps(owner), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["info", str(path)]), 0)
+        self.assertEqual(json.loads((path / LOCK_NAME).read_text()), owner)
 
 
 if __name__ == "__main__":

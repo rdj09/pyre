@@ -888,6 +888,7 @@ def _take_lock(folder: Path) -> Optional[str]:
     lock = folder / LOCK_NAME
     host = socket.gethostname()
     warning = None
+    live_owner = False  # another running process on this machine holds the lock
     with _OPEN_LOCK:
         open_here = _OPEN_HERE.get(str(folder.resolve()), 0) > 0
     if open_here:
@@ -904,11 +905,15 @@ def _take_lock(folder: Path) -> Optional[str]:
                 "changes from two places at once can conflict."
             )
         elif pid and pid != os.getpid() and pid_alive(pid):
+            live_owner = True
             warning = (
                 f"{folder.name} is already open in another Freyja window (process {pid}); "
                 "changes from two places at once can conflict."
             )
-    if not open_here:
+    # A live owner keeps its lock: taking it over would let this process delete it on
+    # close while the owner still has the project open (and the desktop launcher's
+    # one-window-per-project check reads it).
+    if not open_here and not live_owner:
         lock.write_text(
             pretty_json(
                 {"pid": os.getpid(), "host": host, "user": current_user(), "opened_at": now()}
