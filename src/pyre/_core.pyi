@@ -511,7 +511,8 @@ def simulate_ground_up(
 
     ``chunk_size=None``: one PCG64 stream seeded from ``seed`` -- the stream
     :func:`simulate_ceded_losses` uses. ``chunk_size=c``: chunk ``k`` of ``c`` years uses
-    its own stream seeded with ``splitmix64(seed ^ k)``, so ``GroundUpLosses.concat`` of
+    its own stream seeded with ``splitmix64(splitmix64(seed) ^ k)`` (nearby seeds share no
+    chunk), so ``GroundUpLosses.concat`` of
     :func:`simulate_ground_up_chunk` for ``k = 0..m-1`` equals
     ``simulate_ground_up(.., m * c, seed, c)`` exactly and shorter runs are prefixes of
     longer ones. Negative seeds wrap to u64; ``None`` uses OS entropy. ``ValueError`` for

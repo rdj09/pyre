@@ -54,7 +54,7 @@ hatch run desktop:build         # PyInstaller one-folder build (desktop/freyja.s
 | `treaty/` | `RILayer`, `RIContractMetadata`, `RIContract`, per-occurrence layer loss functions (QS cedes `cession × gross`) and annual terms (`aggregate_capacity`, `annual_ceded`, `reinstatement_premium_factor`; formulas in `docs/treaty.md`) |
 | `models/` | `Experience/`, `Exposure/`, `AggregateFeatures/` submodules + `trending.py`. `ExperienceModelData` caches its derived values (read-only; `invalidate_cache()` after in-place claim/exposure edits). `Simulation` is two-stage: `GroundUpLosses` (sampled once, kept as `.ground_up`) → `apply_layers`; `from_ground_up`/`with_contract` re-price without re-sampling |
 | `io_excel/` | Headless `.xlsx` read/write (`read_claims`, `read_exposures`, `write_triangle`, `write_experience_rating_results`, `write_exposure_rating_results`) — optional, requires `pip install -e ".[excel]"` |
-| `rust/pyre-core/` (top-level) | Pure-Rust numerical kernels, no PyO3 — `cargo test --workspace`. `simulation.rs`: `GroundUp`, `simulate_ground_up(_chunk)` (chunk k seeded `splitmix64(seed ^ k)`), `apply_layers`; `treaty.rs`: `LayerTerms` |
+| `rust/pyre-core/` (top-level) | Pure-Rust numerical kernels, no PyO3 — `cargo test --workspace`. `simulation.rs`: `GroundUp`, `simulate_ground_up(_chunk)` (chunk k seeded `splitmix64(splitmix64(seed) ^ k)`), `apply_layers`; `treaty.rs`: `LayerTerms` |
 | `rust/pyre-py/` (top-level) | PyO3 bindings: pyclasses (`Claim(s)`, `Exposure(s)`, treaty classes, `Triangle`, ...) and kernels, built as `pyre._core`; Python modules re-export from it |
 | `rate_monitoring/` | Rate adequacy and rate change tracking |
 | `exceptions/` | `GeneralException`, `ExposureException`, `ClaimsException`, `ContractException` |

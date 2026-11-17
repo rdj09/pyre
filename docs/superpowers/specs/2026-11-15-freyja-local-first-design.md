@@ -149,7 +149,8 @@ Rust `pyre-core`:
   with CSR layout `year_offsets: Vec<usize>` (len n+1) and `losses: Vec<f64>`.
 - `simulate_ground_up_chunk(freq, sev, seed, chunk_index, chunk_size) -> GroundUp`.
   Chunk k uses `Pcg64::seed_from_u64(chunk_seed(seed, k))` (`chunk_seed` = SplitMix64
-  of `seed ^ k`). **Property:** concatenating chunks `0..m` equals
+  of `splitmix64(seed) ^ k`; amended in review: SplitMix64 of `seed ^ k` made nearby seeds
+  such as 42 and 43 run the same chunks in another order). **Property:** concatenating chunks `0..m` equals
   `simulate_ground_up(m*chunk_size, chunk_size=Some(chunk_size))` exactly.
 - `chunk_size = None` keeps today's single stream, so `simulate_ceded_losses` results are
   unchanged for layers with default terms.

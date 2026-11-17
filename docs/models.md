@@ -399,8 +399,9 @@ Sampling and layer application are separate, so a layer edit never re-samples:
 Seeding: `chunk_size=None` uses one PCG64 stream seeded with `seed` — the stream the
 one-shot `simulate_ceded_losses` has always used, so default-term results are
 unchanged. With `chunk_size=c`, chunk `k` (`c` years) uses its own stream seeded with
-`splitmix64(seed ^ k)`; `simulate_ground_up_chunk(freq, freq_params, sev, sev_params,
-seed, k, c)` computes one chunk, and concatenating chunks `0..m-1` equals
+`splitmix64(splitmix64(seed) ^ k)` (the seed is mixed first, so nearby seeds such as 42
+and 43 never share a chunk's years); `simulate_ground_up_chunk(freq, freq_params, sev,
+sev_params, seed, k, c)` computes one chunk, and concatenating chunks `0..m-1` equals
 `simulate_ground_up(.., m * c, seed, c)` exactly (shorter runs are prefixes of longer
 ones). That lets a background worker stream partial results that end at the one-shot
 answer.

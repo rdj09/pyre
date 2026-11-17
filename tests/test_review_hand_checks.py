@@ -328,6 +328,19 @@ class TestChunkedSeeding(_Case):
         self.assertEqual(self._chunk(123, 4, 100).losses, short.losses[
             joined.year_offsets[1_600]:])
 
+    def test_different_seeds_give_different_years(self):
+        # Seeds a user would try one after the other must not reuse each other's chunk
+        # streams (with chunk_seed = splitmix64(seed ^ k), seeds 42 and 43 ran the same ten
+        # chunks in another order: identical results).
+        for seed in (0, 42, 20240101):
+            for other in (seed + 1, seed + 2, seed + 8):
+                a, b = self._run(10_000, seed, 1_000), self._run(10_000, other, 1_000)
+                same = sorted(a.annual_totals()) == sorted(b.annual_totals())
+                self.assertFalse(same, f"seeds {seed} and {other} simulate the same years")
+                chunks_a = {tuple(self._chunk(seed, k, 50).losses) for k in range(16)}
+                chunks_b = {tuple(self._chunk(other, k, 50).losses) for k in range(16)}
+                self.assertFalse(chunks_a & chunks_b, f"seeds {seed} and {other} share chunks")
+
 
 if __name__ == "__main__":
     unittest.main()
