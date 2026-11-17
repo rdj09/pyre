@@ -7,7 +7,9 @@ exports, see ``app.project.bundle``) and ``cache/`` (derived, deletable).
 ``project.db``: ``journal_mode=WAL``, ``foreign_keys=ON``, ``PRAGMA user_version=1``. Every
 structured value is JSON *text* (checked with ``json_valid``), never a BLOB or pickle.
 ``datasets``, ``edit_events`` and ``notes`` are append-only: ``BEFORE UPDATE/DELETE``
-triggers abort. Each write is one transaction committed before the call returns.
+triggers abort, and so does a ``BEFORE INSERT`` trigger for a key already taken (an
+``INSERT OR REPLACE`` would otherwise rewrite a row in place). Each write is one
+transaction committed before the call returns.
 """
 
 from __future__ import annotations
@@ -109,6 +111,21 @@ CREATE INDEX notes_version ON notes(version_id, section_key);
 CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table}
 BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END;
 CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table}
+BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END;
+"""
+    for table in _APPEND_ONLY
+)
+
+# ``INSERT OR REPLACE`` deletes the row it conflicts with *without* firing delete triggers
+# (SQLite fires them for REPLACE only under ``PRAGMA recursive_triggers``), so the triggers
+# above alone let any SQLite tool rewrite an original, an event or a note in place. These
+# refuse an insert whose key is taken, for every connection. ``IF NOT EXISTS``: they are
+# also added when a project created without them is opened.
+_KEYS = {"datasets": "id", "edit_events": "seq", "notes": "seq"}
+NO_REPLACE_SQL = "".join(
+    f"""
+CREATE TRIGGER IF NOT EXISTS {table}_no_replace BEFORE INSERT ON {table}
+WHEN EXISTS (SELECT 1 FROM {table} WHERE {_KEYS[table]} = NEW.{_KEYS[table]})
 BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END;
 """
     for table in _APPEND_ONLY
@@ -336,7 +353,7 @@ class ProjectStore:
         conn = cls._connect(folder / DB_NAME)
         try:
             conn.execute("BEGIN IMMEDIATE")
-            for statement in _split_sql(SCHEMA_SQL):
+            for statement in _split_sql(SCHEMA_SQL + NO_REPLACE_SQL):
                 conn.execute(statement)
             conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", sorted(rows.items()))
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -363,6 +380,14 @@ class ProjectStore:
                 f"{folder} has project schema {version}; this Freyja reads schema "
                 f"{SCHEMA_VERSION}"
             )
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for statement in _split_sql(NO_REPLACE_SQL):
+                conn.execute(statement)
+            conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            conn.close()
+            raise ProjectError(f"{folder}: cannot open {DB_NAME} for writing ({exc})") from exc
         (folder / VERSIONS_DIR).mkdir(exist_ok=True)
         (folder / CACHE_DIR).mkdir(exist_ok=True)
         return cls._finish_open(folder, conn)

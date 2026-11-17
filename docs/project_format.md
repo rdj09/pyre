@@ -35,8 +35,9 @@ SQLite with `journal_mode=WAL`, `synchronous=FULL` and `foreign_keys=ON`. Every 
 value is JSON **text** in one canonical form — compact, keys sorted, UTF-8, no NaN — checked
 with `json_valid`; there are no BLOBs or pickles. `datasets`, `edit_events` and `notes` are
 **append-only**: `BEFORE UPDATE` / `BEFORE DELETE` triggers abort with
-`"<table> is append-only"`. Each change is one transaction, committed before the workbench
-shows it.
+`"<table> is append-only"`, and a `BEFORE INSERT` trigger refuses a key already taken (so an
+`INSERT OR REPLACE` cannot rewrite a row in place either). Each change is one transaction,
+committed before the workbench shows it.
 
 | Table | Columns | Notes |
 |---|---|---|

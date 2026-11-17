@@ -8,6 +8,7 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -110,6 +111,62 @@ class TestLockOfALiveOwner(_Tmp):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(["info", str(path)]), 0)
         self.assertEqual(json.loads((path / LOCK_NAME).read_text()), owner)
+
+
+class TestAppendOnlyAgainstReplace(_Tmp):
+    """``INSERT OR REPLACE`` must not rewrite an original, an event or a note in place
+    (SQLite skips delete triggers for REPLACE unless recursive_triggers is on)."""
+
+    TAMPER = (
+        "INSERT OR REPLACE INTO datasets (id, entity, sha256, payload, source, loaded_at, "
+        "loaded_by) VALUES (1, 'claims', 'x', '{\"claims\": []}', 't', 't', 't')",
+        "REPLACE INTO edit_events (seq, ts, user, kind, entity, record_key, field, "
+        "new_value) VALUES (1, 't', 'x', 'setting', 'settings', 'aggregate', "
+        "'random_seed', '999')",
+        "INSERT OR REPLACE INTO notes (seq, section_key, markdown, edited_at, edited_by) "
+        "VALUES (1, 'experience', 'tampered', 't', 'u')",
+    )
+
+    def _project(self) -> Path:
+        from app.notes import NoteRecord
+
+        session = _demo_project(self.tmp / "p.freyja", "p")
+        session.update_settings("aggregate", {"random_seed": 7}, {"random_seed": 1})
+        session.store.append_notes(None, [NoteRecord("experience", "real", "t", "u")])
+        path = session.path
+        session.close()
+        return path
+
+    def _assert_untouched(self, path: Path) -> None:
+        conn = sqlite3.connect(path / "project.db")
+        self.addCleanup(conn.close)
+        before = [conn.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
+                  for t in ("datasets", "edit_events", "notes")]
+        for sql in self.TAMPER:
+            with self.subTest(sql=sql[:30]), self.assertRaises(sqlite3.DatabaseError) as cm:
+                conn.execute(sql)
+            self.assertIn("append-only", str(cm.exception))
+        conn.rollback()
+        after = [conn.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall()
+                 for t in ("datasets", "edit_events", "notes")]
+        self.assertEqual(after, before)
+        # Appending a new row is still fine.
+        conn.execute("INSERT INTO notes (section_key, markdown, edited_at, edited_by) "
+                     "VALUES ('experience', 'next', 't', 'u')")
+        conn.rollback()
+
+    def test_replace_is_refused_in_a_new_project(self):
+        self._assert_untouched(self._project())
+
+    def test_opening_an_older_project_adds_the_guard(self):
+        path = self._project()
+        conn = sqlite3.connect(path / "project.db")
+        for table in ("datasets", "edit_events", "notes"):
+            conn.execute(f"DROP TRIGGER {table}_no_replace")
+        conn.commit()
+        conn.close()
+        ProjectStore.open(path).close()
+        self._assert_untouched(path)
 
 
 if __name__ == "__main__":
