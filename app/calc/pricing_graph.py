@@ -43,6 +43,7 @@ from app.calc.cache import GroundUpCodec, JsonCodec
 from app.calc.graph import Graph, Memo
 from app.chart_cache import ChartBundle, assemble_bundle, claims_chart_frames, layer_chart_frames
 from app.models_service import (
+    resolved_seed,
     DEFAULT_SETTINGS,
     MODEL_KEYS,
     MODEL_TITLES,
@@ -274,7 +275,7 @@ def _freq_sev_fits(trended: Claims, years: Mapping[str, list[int]], raw: Any,
 def _sim_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "n_simulations": int(settings["n_simulations"]),
-        "random_seed": settings["random_seed"],
+        "random_seed": resolved_seed(settings),
         "chunk_size": SIM_CHUNK_SIZE,
     }
 

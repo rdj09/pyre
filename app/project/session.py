@@ -367,7 +367,14 @@ class ProjectSession:
         self, model_key: str, values: Mapping[str, Any], baseline: Mapping[str, Any]
     ) -> list[Event]:
         """One ``setting`` event per value that differs from ``baseline`` (the effective
-        settings, defaults included)."""
+        settings, defaults included). A cleared random seed is refused: simulated results
+        must stay reproducible."""
+        if "random_seed" in values:
+            seed = values["random_seed"]
+            if seed is None or (isinstance(seed, str) and not seed.strip()):
+                raise EditRejected(
+                    "A random seed is required so simulated results can be reproduced."
+                )
         drafts = [
             Event(
                 seq=0, kind="setting", entity="settings", record_key=model_key, field=key,

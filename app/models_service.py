@@ -806,6 +806,16 @@ _ASSUMPTION_FIELDS = (
 SIM_HISTOGRAM_BINS = 30
 
 
+def resolved_seed(settings: Mapping[str, Any]) -> int:
+    """The simulation seed to use. A cleared seed (``None`` or blank) falls back to the
+    default seed, so every run is reproducible and the background worker never receives
+    ``None`` (the session also refuses to store a cleared seed)."""
+    seed = settings.get("random_seed")
+    if seed is None or (isinstance(seed, str) and not seed.strip()):
+        return int(_aggregate_defaults()["random_seed"])
+    return int(seed)
+
+
 def modelling_assumptions(settings: Mapping[str, Any]) -> ModellingAssumptions:
     return ModellingAssumptions(**{k: settings[k] for k in _ASSUMPTION_FIELDS})
 
@@ -914,7 +924,7 @@ def aggregate_output(
     notes.append(
         f"Frequency: {frequency.distribution.name}, severity: "
         f"{severity.distribution.name} (lowest AIC); "
-        f"{settings['n_simulations']} simulations, seed {settings['random_seed']}."
+        f"{settings['n_simulations']} simulations, seed {resolved_seed(settings)}."
     )
     return ModelOutput(
         frames={
@@ -939,7 +949,7 @@ def _run_aggregate(settings: dict[str, Any], data: ExperienceModelData) -> Model
     for layer in layers:  # fail before sampling on a layer that cannot be evaluated
         layer.loss_to_layer_fn(0.0)
     ground_up = simulate_ground_up_losses(
-        frequency, severity, settings["n_simulations"], settings["random_seed"]
+        frequency, severity, settings["n_simulations"], resolved_seed(settings)
     )
     assumptions = modelling_assumptions(settings)
     metadata = data.ri_contract.contract_meta_data
