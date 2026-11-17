@@ -37,6 +37,14 @@ from app.persistence import (
     settle_for_save,
     write_recompute,
 )
+from app.report import (
+    ReportNotReady,
+    build_report,
+    excel_bytes,
+    html_bytes,
+    report_filename,
+    save_version_report,
+)
 from app.service import run_pricing
 from app.state import WorkbenchState
 from app.tables import make_table
@@ -306,6 +314,29 @@ def build_results_page(
         visible=state.results is not None,
     )
 
+    def _report(render: Callable[..., io.BytesIO]) -> io.BytesIO:
+        # The pricing report (app.report): one self-contained HTML page or a workbook.
+        try:
+            return render(build_report(state))
+        except ReportNotReady as exc:
+            status.param.update(object=f"Nothing to report yet: {exc}.", alert_type="warning")
+            return io.BytesIO()
+
+    report_html_button = pn.widgets.FileDownload(
+        label="Export report (HTML)",
+        filename=report_filename(state, "html"),
+        callback=lambda: _report(html_bytes),
+        button_type="default",
+        visible=state.results is not None,
+    )
+    report_excel_button = pn.widgets.FileDownload(
+        label="Export report (Excel)",
+        filename=report_filename(state, "xlsx"),
+        callback=lambda: _report(excel_bytes),
+        button_type="default",
+        visible=state.results is not None,
+    )
+
     def _refresh(_changed: Optional[set[str]] = None) -> None:
         """Show the state's current results (also after background progress)."""
         error = state.calc.results_error
@@ -332,6 +363,9 @@ def build_results_page(
         comparison_note.object = note
         summary_slot[:] = [_summary_strip(state)]
         export_button.visible = state.results is not None
+        for button, extension in ((report_html_button, "html"), (report_excel_button, "xlsx")):
+            button.param.update(visible=state.results is not None,
+                                filename=report_filename(state, extension))
 
     def _on_recalculate_now(_event):
         state.recalculate(force=True)
@@ -351,6 +385,12 @@ def build_results_page(
             if state.project.last_export_error:
                 status.object += f" ({state.project.last_export_error})"
                 status.alert_type = "warning"
+            else:
+                try:  # the pricing report travels with the version folder
+                    save_version_report(state, saved)
+                except (ReportNotReady, OSError, ValueError) as exc:
+                    status.object += f" (report not written to the version folder: {exc})"
+                    status.alert_type = "warning"
             if on_save is not None:
                 on_save()
             return
@@ -445,6 +485,6 @@ def build_results_page(
         comparison_note,
         comparison_table,
         pn.Row(version_label_input, save_version_button, recalculate_button),
-        export_button,
+        pn.Row(report_html_button, report_excel_button, export_button),
         build_notes_editor(state, "experience", DB_PATH),
     )

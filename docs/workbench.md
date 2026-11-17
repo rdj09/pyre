@@ -46,7 +46,7 @@ python -m desktop --browser --port 8765 # default browser instead, on a fixed po
   one, which the workbench opens at start). It is refused if another Freyja window on
   this computer has the project open (its `project.lock` names a live process). Closing
   the window stops the server, which ends the session, closes the project and removes
-  `project.lock`.
+  `project.lock`, and then stops the background simulation process.
 - **Offline.** Every script, stylesheet and font the page loads — BokehJS, Panel,
   Bootstrap, Font Awesome, Tabulator, the hvPlot/Bokeh charts, Montserrat — is served by
   the app itself; nothing comes from a CDN, so the app works with no network.
@@ -126,7 +126,8 @@ produce no `git diff` for `app/assets/brand/*.svg`.
    pricing per layer (loss cost, capital, required premium, reinstatement premium
    factor) and the **As original vs current** panel. **Recalculate now** forces a full
    refresh; with a legacy version loaded, **Recalculate saved version** re-derives that
-   version's stored results from its stored inputs.
+   version's stored results from its stored inputs. **Export report (HTML / Excel)**
+   downloads the [pricing report](#pricing-report).
 4. **Saved Models** — save a version, then Load / Copy / Delete / Mark final. With a
    project open, Load restores the version (undoable) and versions are never deleted.
 5. **Compare** — diff two versions: inputs, results, rating-model headline
@@ -227,6 +228,46 @@ result that depends on it is recalculated (R5), and nothing else.
   redo them. The folder is safe to delete.
 - In the browser the Diagnostics and Rating models tabs are redrawn when you next open
   them, so an edit only pays for what is on screen.
+
+## Pricing report
+
+**Export report (HTML)** and **Export report (Excel)** on the Run pricing tab download the
+pricing report of the current results (`app/report.py`; any simulation still running
+finishes first). With a project open, **Save Version** also writes `report.html` and
+`report.xlsx` into the version's folder `versions/NNNN-label/`.
+
+The HTML report is one self-contained page that loads nothing from anywhere — it opens the
+same offline, in any browser, years later: the CSS is inline, the Montserrat fonts and the
+Freyja wordmark are embedded as data URIs from `app/assets/`, and the charts are inline SVG.
+Note images are turned into links so a note cannot make the report load something. Its
+sections:
+
+1. **Contract and layers** — contract terms; per layer the occurrence and aggregate terms,
+   annual capacity, reinstatements with their premium rates (e.g. "2: 1st at 100%, 2nd at
+   50%"), cession and lines.
+2. **Assumptions** — every rating model's settings and the selected frequency and severity
+   distributions with their parameters.
+3. **Results by layer and year** — ceded paid/incurred, claims, earned premium and loss
+   ratio per layer and modelling year, exposures by year, every model's headline figures,
+   charts and the incurred claims triangle.
+4. **Simulation percentiles** — the annual ceded loss per layer at 50%–99.5%, a
+   percentile chart and a histogram per layer.
+5. **Required premium and reinstatement premium factor** — per layer loss cost, standard
+   error, capital, required premium and reinstatement premium factor; the programme total.
+6. **As original vs current** — the headline figures on the original data and on the
+   current (edited) data.
+7. **Notes** — the pricing notes (Markdown; raw HTML is shown as text).
+8. **Changes** — counts by entity and status and the list of changes (the last 500; the
+   workbook has all).
+9. **Provenance** — pyre version, when and by whom it was generated, the project and
+   version, simulations, chunk size and seeds, the sha256 of every current and original
+   input (as in the version manifests), the project's datasets and the calculation keys.
+
+The Excel report holds the same content, one sheet per table (Summary, Contract, Layers,
+Assumptions, ByLayerYear, ExposuresByYear, ModelHeadlines, Simulation, Percentiles,
+Comparison, Notes, Changes, TriangleIncurred, TrianglePaid, Provenance), written with
+`pyre.io_excel`'s table writer. The older **Export to Excel** button still exports just
+the results tables, the edit log, the model headlines and the notes.
 
 ## Notes & saved charts
 
