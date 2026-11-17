@@ -11,8 +11,9 @@ Kept thin, and every step is a function that runs without a display:
 * ``choose_backend`` / ``run_window`` -- a pywebview window when pywebview and a GUI
   toolkit are available, otherwise ``open_browser`` + ``wait_until_closed``.
 
-``main`` strings them together and always stops the server, which destroys the browser
-sessions; each session closes its project, which releases ``project.lock``.
+``main`` strings them together and always stops the server when the window closes (or the
+browser session ends): that destroys the sessions -- each closes its project, which releases
+``project.lock`` -- and then shuts the shared simulation worker process down.
 """
 
 from __future__ import annotations
@@ -265,11 +266,22 @@ class AppServer:
             time.sleep(0.1)
 
     def stop(self) -> None:
-        """Stop serving (idempotent). Ends every session, so open projects are closed."""
+        """Stop serving (idempotent): ends every session, so open projects are closed, then
+        stops the background simulation process the sessions shared."""
         if self._stopped:
             return
         self._stopped = True
-        self._thread.stop()
+        try:
+            self._thread.stop()
+        finally:
+            shutdown_worker()
+
+
+def shutdown_worker() -> None:
+    """Stop the workbench's shared simulation process (``app.calc.worker``), if running."""
+    from app.calc.worker import shutdown_shared_worker
+
+    shutdown_shared_worker()
 
 
 def start_server(

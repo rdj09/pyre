@@ -27,6 +27,7 @@ from tornado.httpclient import HTTPClientError, HTTPRequest
 from tornado.websocket import websocket_connect
 
 import app.db
+from app.calc import worker as calc_worker
 from app.project import recent
 from app.project.store import LOCK_NAME, ProjectStore
 from desktop import launcher
@@ -340,8 +341,21 @@ class TestServer(unittest.TestCase):
             self.assertEqual(fetch(server.url)[0], 200)  # a session: it opens the project
             lock = json.loads((folder / LOCK_NAME).read_text(encoding="utf-8"))
             self.assertEqual(lock["pid"], os.getpid())
+            worker = calc_worker._SHARED  # the session simulates in the shared worker
+            self.assertIsNotNone(worker)
             server.stop()
             self.assertFalse((folder / LOCK_NAME).exists())
+            self.assertIsNone(calc_worker._SHARED)
+            self.assertTrue(worker.closed)
+
+    def test_stop_shuts_the_worker_down_even_if_the_thread_fails(self):
+        thread = mock.Mock(**{"stop.side_effect": RuntimeError("stuck")})
+        server = launcher.AppServer(thread, launcher.HOST, 1, launcher.SessionTracker())
+        with mock.patch("app.calc.worker.shutdown_shared_worker") as shutdown:
+            with self.assertRaises(RuntimeError):
+                server.stop()
+            server.stop()  # idempotent
+        shutdown.assert_called_once_with()
 
 
 class TestPackaging(unittest.TestCase):
