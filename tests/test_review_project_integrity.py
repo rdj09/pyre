@@ -263,5 +263,107 @@ class TestImportReadsOnlyVerifiedFiles(_Tmp):
         self._refused("notes.jsonl cannot be read")
 
 
+class TestReplayRules(_Tmp):
+    """Spec 3.3 end to end on one project, every step checked against the replayed state,
+    the statuses and a fresh replay of project.db (nothing lost, same result)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.s = _demo_project(self.tmp / "p.freyja", "p")
+        self.addCleanup(lambda: self.s.close())
+        frame = self.s.state.claims_frame
+        self.paid0 = float(frame.at[0, "cumulative_paid"])
+        self.paid1 = float(frame.at[1, "cumulative_paid"])
+
+    def paid(self, row: int) -> float:
+        return float(self.s.state.claims_frame.at[row, "cumulative_paid"])
+
+    def assert_persisted(self) -> None:
+        with ProjectStore.open(self.s.path) as again:
+            fresh = again.replay()
+        self.assertEqual(fresh.inputs_payload(), self.s.state.inputs_payload())
+        self.assertEqual(fresh.status, self.s.state.status)
+        self.assertEqual((fresh.undo_stack, fresh.redo_stack),
+                         (self.s.state.undo_stack, self.s.state.redo_stack))
+
+    def test_undo_redo_and_a_new_change_clears_redo(self):
+        a = self.s.set_cell("claims", 0, "cumulative_paid", 11.0)
+        b = self.s.set_cell("claims", 0, "cumulative_paid", 22.0)
+        self.s.undo()
+        self.assertEqual(self.paid(0), 11.0)
+        self.assertEqual(self.s.state.status[b.seq], "undone")
+        self.s.redo()
+        self.assertEqual(self.paid(0), 22.0)
+        self.s.undo()
+        self.s.undo()
+        self.assertEqual(self.paid(0), self.paid0)
+        self.assertEqual(self.s.state.redo_stack, [b.seq, a.seq])
+        c = self.s.set_cell("claims", 1, "cumulative_paid", 33.0)  # a new change
+        self.assertFalse(self.s.state.can_redo)
+        self.assertEqual((self.paid(0), self.paid(1)), (self.paid0, 33.0))
+        self.assertEqual([self.s.state.status[e.seq] for e in (a, b, c)],
+                         ["undone", "undone", "active"])
+        self.assert_persisted()
+
+    def test_revert_cell_revert_all_and_undoing_them(self):
+        a = self.s.set_cell("claims", 0, "cumulative_paid", 11.0)
+        b = self.s.set_cell("claims", 1, "cumulative_paid", 22.0)
+        x = self.s.set_cell("exposures", 0, "exposure_value", 5.0)
+        self.s.update_settings("aggregate", {"random_seed": 3}, {"random_seed": 1})
+        r = self.s.revert_cell("claims", a.record_key, "cumulative_paid")
+        self.assertEqual((self.paid(0), self.paid(1)), (self.paid0, 22.0))
+        self.assertEqual(r.new_value, self.paid0)  # the original value it goes back to
+        self.assertEqual(self.s.state.status[a.seq], "reverted")
+        self.s.undo()  # undo the revert: the edit is back
+        self.assertEqual(self.paid(0), 11.0)
+        self.assertEqual(self.s.state.status[a.seq], "active")
+        self.s.revert_all("claims")  # claims only
+        self.assertEqual((self.paid(0), self.paid(1)), (self.paid0, self.paid1))
+        self.assertEqual(float(self.s.state.exposures_frame.at[0, "exposure_value"]), 5.0)
+        self.assertEqual(self.s.state.settings, {"aggregate": {"random_seed": 3}})
+        self.assertEqual([self.s.state.status[e.seq] for e in (a, b, x)],
+                         ["reverted", "reverted", "active"])
+        self.s.revert_all()  # everything, settings included
+        self.assertEqual(self.s.state.settings, {})
+        self.assertEqual(self.s.state.active, [])
+        self.assertEqual(self.s.state.inputs_payload(), self.s.state.original_inputs_payload())
+        self.assert_persisted()
+
+    def test_load_dataset_supersedes_and_undo_brings_the_edits_back(self):
+        a = self.s.set_cell("claims", 0, "cumulative_paid", 11.0)
+        x = self.s.set_cell("exposures", 0, "exposure_value", 5.0)
+        claims, _, _, _ = demo_inputs()
+        load = self.s.load("claims", type(claims)(claims.claims[:3]), "smaller file")
+        self.assertEqual(len(self.s.state.claims.claims), 3)
+        self.assertEqual(self.s.state.status[a.seq], "superseded")
+        self.assertEqual(self.s.state.status[x.seq], "active")  # other entities untouched
+        self.assertEqual(self.paid(0), self.paid0)  # the new original, unedited
+        self.s.undo()
+        self.assertEqual(self.s.state.status[load.seq], "undone")
+        self.assertEqual(self.s.state.status[a.seq], "active")
+        self.assertEqual(self.paid(0), 11.0)
+        self.assert_persisted()
+
+    def test_restore_version_then_edits_on_top_and_undo(self):
+        self.s.set_cell("claims", 0, "cumulative_paid", 11.0)
+        v1 = self.s.save_version("v1")
+        at_v1 = self.s.state.inputs_payload()
+        self.s.set_cell("claims", 0, "cumulative_paid", 22.0)
+        later = self.s.set_cell("claims", 1, "cumulative_paid", 33.0)
+        before_restore = self.s.state.inputs_payload()
+        restore = self.s.restore_version(v1)
+        self.assertEqual(self.s.state.inputs_payload(), at_v1)
+        self.assertEqual(self.s.state.status[later.seq], "reverted")
+        self.assertEqual(self.s.state.status[restore.seq], "active")
+        on_top = self.s.set_cell("claims", 1, "cumulative_paid", 44.0)
+        self.assertEqual((self.paid(0), self.paid(1)), (11.0, 44.0))
+        self.s.undo()
+        self.s.undo()  # the restore itself
+        self.assertEqual(self.s.state.inputs_payload(), before_restore)
+        self.assertEqual(self.s.state.status[on_top.seq], "undone")
+        self.assertEqual(self.s.store.version_state(v1).inputs_payload(), at_v1)
+        self.assert_persisted()
+
+
 if __name__ == "__main__":
     unittest.main()
