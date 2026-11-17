@@ -108,7 +108,7 @@ def replay_inputs(rs: "ReplayState", *, original: bool = False) -> PricingInputs
     datasets) with its per-input keys (no hashing of claims/exposures)."""
     keys = rs.input_keys()
     if original:
-        keys = {e: f"{ds.sha256}+" for e, ds in rs.datasets.items()}
+        keys = rs.original_input_keys()
         return PricingInputs(
             rs.original_claims, rs.original_exposures, rs.original_contract,
             tuple(rs.original_layers), rs.settings,

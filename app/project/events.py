@@ -27,6 +27,7 @@ Nothing is deleted: every change event keeps a ``status`` (``active``, ``undone`
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -519,21 +520,31 @@ class ReplayState:
     def input_keys(self) -> dict[str, str]:
         """A cheap identity per calculation input: ``claims``, ``exposures``, ``contract``,
         ``layers`` and ``settings.<model>``. Equal keys mean equal content (the same active
-        original with the same active edits); a changed key means that input changed."""
+        original with the same active edits); a changed key means that input changed.
+
+        The key hashes the active edits' *content* (kind, cell, new value, in order), not
+        their seq numbers: seqs are only unique within one project, and calculation memos
+        outlive an open project (two projects from the same data, each with a different
+        edit at seq 5, must not share results)."""
         keys: dict[str, str] = {}
         for entity in DATA_ENTITIES:
             ds = self.datasets.get(entity)
-            seqs = ",".join(str(e.seq) for e in self.active if e.entity == entity)
-            keys[entity] = f"{ds.sha256 if ds else '-'}+{seqs}"
+            keys[entity] = _content_key(
+                ds.sha256 if ds else None, [e for e in self.active if e.entity == entity]
+            )
         models = sorted(
             {e.record_key for e in self.active if e.entity == "settings" and e.record_key}
         )
         for model in models:
-            seqs = ",".join(
-                str(e.seq) for e in self.active if e.entity == "settings" and e.record_key == model
+            keys[f"settings.{model}"] = _content_key(
+                None, [e for e in self.active if e.entity == "settings" and e.record_key == model]
             )
-            keys[f"settings.{model}"] = seqs
         return keys
+
+    def original_input_keys(self) -> dict[str, str]:
+        """``input_keys()`` of the active originals with no edits (equal to ``input_keys()``
+        for an entity without active edits)."""
+        return {entity: _content_key(ds.sha256, []) for entity, ds in self.datasets.items()}
 
     def inputs_payload(self) -> dict[str, Any]:
         """Current inputs as a schema-1 snapshot payload (as ``app.db`` and exports use)."""
@@ -546,6 +557,15 @@ class ReplayState:
             self.original_contract,
             self.original_layers,
         )
+
+
+def _content_key(dataset_sha: Optional[str], edits: Sequence[Event]) -> str:
+    """sha256 of an original's sha256 plus the ordered content of the edits applied to it
+    (what replay derives the current data from)."""
+    content = [dataset_sha, [[e.kind, e.record_key, e.field, e.new_value] for e in edits]]
+    text = json.dumps(to_jsonable(content), sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _snapshot_payload(claims: Any, exposures: Any, contract: Any, layers: list) -> dict[str, Any]:
