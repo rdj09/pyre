@@ -21,8 +21,8 @@ python -m desktop --browser --port 8765        # default browser, fixed port
 | `--browser` | Use the default web browser instead of a window. |
 | `--port N` | Serve on `127.0.0.1:N` (default: a free port). Only this computer can connect. |
 
-Closing the window stops the server and closes the project (its `project.lock` is
-removed). When no window can be opened — pywebview not installed, no GUI toolkit, or no
+Closing the window stops the server, closes the project (its `project.lock` is
+removed) and stops the background simulation process. When no window can be opened — pywebview not installed, no GUI toolkit, or no
 display — the workbench opens in the default browser instead and stops when its last tab
 has been closed for about half a minute (or on Ctrl+C in the console).
 

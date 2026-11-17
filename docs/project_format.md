@@ -18,6 +18,8 @@ schema version **1** (`PRAGMA user_version = 1`). The code lives in `app/project
     settings.json       model assumptions (defaults + changes)
     results.json        saved model results
     notes.json          the latest note per section
+    report.html         the pricing report (self-contained page; derived, not in the manifest)
+    report.xlsx         the same report as a workbook (derived, not in the manifest)
   cache/                derived calculation results; safe to delete
     calc/<k2>/<key>.json     distribution fits of the calculation graph (key = SHA-256)
     calc/<k2>/<key>.parquet  simulated ground-up losses (columns year, loss; n_years)
