@@ -193,6 +193,9 @@ class MaterialCache:
         while len(self._items) > self._size:
             self._items.popitem(last=False)
 
+    def discard(self, key: tuple) -> None:
+        self._items.pop(key, None)
+
 
 def cell_identity(entity: Optional[str], record_key: Optional[str], field: Optional[str]) -> tuple:
     """The cell an edit addresses: a claim-level claims column is one cell per claim."""

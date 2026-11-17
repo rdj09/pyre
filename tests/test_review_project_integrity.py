@@ -169,5 +169,36 @@ class TestAppendOnlyAgainstReplace(_Tmp):
         self._assert_untouched(path)
 
 
+class TestRejectedCommitLeavesNoTrace(_Tmp):
+    """Another writer takes the next seq between this session's read and its commit (two
+    windows on one project, which the lock only warns about). The edit is refused, and the
+    state replayed afterwards must be the stored log -- never the refused edit's frame
+    cached for the trial replay under the seq the other writer took."""
+
+    def test_the_other_writers_edit_is_what_this_session_sees(self):
+        from app.project.session import EditRejected
+
+        a = _demo_project(self.tmp / "p.freyja", "p")
+        self.addCleanup(a.close)
+        b = ProjectSession.open(a.path)
+        self.addCleanup(b.close)
+        real_commit = a.store.commit
+
+        def racing_commit(new_datasets, drafts):
+            b.set_cell("claims", 3, "cumulative_incurred", 250_000.0)  # takes the seq
+            return real_commit(new_datasets, drafts)
+
+        a.store.commit = racing_commit  # type: ignore[method-assign]
+        with self.assertRaises(EditRejected):
+            a.set_cell("claims", 3, "cumulative_incurred", 150_000.0)
+        a.store.commit = real_commit  # type: ignore[method-assign]
+        self.assertEqual(float(a.state.claims_frame.at[3, "cumulative_incurred"]), 250_000.0)
+        claims = a.state.claims.claims
+        row = a.state.claims_frame.iloc[3]
+        claim = next(c for c in claims if c.claims_meta_data.claim_id == row["claim_id"])
+        self.assertIn(250_000.0, claim.uncapped_claim_development_history.cumulative_dev_incurred)
+        self.assertEqual(a.store.replay().claims.to_dict(), a.state.claims.to_dict())
+
+
 if __name__ == "__main__":
     unittest.main()
