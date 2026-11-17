@@ -189,18 +189,68 @@ def write_version_export(store: ProjectStore, version_id: int) -> Path:
     return target
 
 
+def _read_manifest(folder: Path, kind: str) -> dict[str, Any]:
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ProjectError(f"{folder} has no readable manifest.json ({exc})") from exc
+    if not isinstance(manifest, dict) or manifest.get("format") != kind:
+        raise ProjectError(f"{folder} is not a Freyja {kind.split('-', 1)[1]} export")
+    if not isinstance(manifest.get("files_sha256"), dict):
+        raise ProjectError(f"{folder}/manifest.json lists no files")
+    return manifest
+
+
+def _verified_files(
+    folder: Path, manifest: Mapping[str, Any], required: tuple[str, ...]
+) -> dict[str, str]:
+    """``{name: text}`` of every file ``manifest`` lists, each checked against its sha256.
+
+    A name must be a plain relative path inside ``folder`` (no ``..``, no absolute or drive
+    path), and every ``required`` file must be listed: a file read without a check could be
+    changed (or swapped) without anyone noticing."""
+    listed: Mapping[str, Any] = manifest["files_sha256"]
+    missing = [name for name in required if name not in listed]
+    if missing:
+        raise ProjectError(f"{folder}/manifest.json does not list {', '.join(missing)}")
+    root = folder.resolve()
+    files: dict[str, str] = {}
+    for name, digest in listed.items():
+        if not _safe_name(root, name):
+            raise ProjectError(f"{folder}/manifest.json lists an unsafe file name {name!r}")
+        try:
+            text = (folder / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ProjectError(f"{folder / name} cannot be read ({exc})") from exc
+        if sha256_text(text) != digest:
+            raise ProjectError(f"{folder / name} does not match its sha256 in manifest.json")
+        files[name] = text
+    return files
+
+
+def _safe_name(root: Path, name: Any) -> bool:
+    """A plain relative POSIX path that stays inside ``root``."""
+    if not isinstance(name, str) or not name or "\\" in name or ":" in name:
+        return False
+    parts = Path(name).parts
+    if Path(name).is_absolute() or any(part in ("..", ".") for part in parts):
+        return False
+    return (root / name).resolve().is_relative_to(root)
+
+
+VERSION_FILES = ("inputs.json", "original_inputs.json", "edits.jsonl", "settings.json",
+                 "results.json", "notes.json")
+EXPORT_FILES = ("meta.json", "events.jsonl", "versions.json", "version_results.jsonl",
+                "notes.jsonl")
+
+
 def read_version_export(folder: Path) -> dict[str, Any]:
     """Load a version folder back (``inputs``, ``original_inputs``, ``edits``, ...),
     checking every file against the manifest's sha256."""
     folder = Path(folder)
-    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("format") != VERSION_FORMAT:
-        raise ProjectError(f"{folder} is not a Freyja version export")
+    manifest = _read_manifest(folder, VERSION_FORMAT)
     out: dict[str, Any] = {"manifest": manifest}
-    for name, digest in manifest["files_sha256"].items():
-        text = (folder / name).read_text(encoding="utf-8")
-        if sha256_text(text) != digest:
-            raise ProjectError(f"{folder / name} does not match its sha256 in manifest.json")
+    for name, text in _verified_files(folder, manifest, VERSION_FILES).items():
         stem = name.rsplit(".", 1)[0]
         if name.endswith(".jsonl"):
             out[stem] = [json.loads(line) for line in text.splitlines() if line.strip()]
@@ -260,37 +310,42 @@ def export_project(store: ProjectStore | Path | str, out_dir: Path | str) -> Pat
         return write_dir_atomic(Path(out_dir), export_files(opened))
 
 
-def _read_lines(path: Path) -> list[dict[str, Any]]:
-    text = path.read_text(encoding="utf-8")
+def _lines(text: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def import_project(export_dir: Path | str, new_project: Path | str) -> ProjectStore:
     """Rebuild a project from an ``export_project`` folder; returns the open new store.
 
-    Every file is checked against the manifest's sha256 and every dataset's payload against
-    its own sha256 before anything is written.
+    Only files the manifest lists are read, each checked against its sha256 (every file
+    the project is rebuilt from must be listed), and every dataset's payload is checked
+    against its own sha256, before anything is written.
     """
     src = Path(export_dir)
-    manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("format") != EXPORT_FORMAT:
-        raise ProjectError(f"{src} is not a Freyja project export")
+    manifest = _read_manifest(src, EXPORT_FORMAT)
     if manifest.get("schema_version") != SCHEMA_VERSION:
         raise ProjectError(f"{src} has schema {manifest.get('schema_version')!r}")
-    for name, digest in manifest["files_sha256"].items():
-        if sha256_text((src / name).read_text(encoding="utf-8")) != digest:
-            raise ProjectError(f"{src / name} does not match its sha256 in manifest.json")
-    meta = json.loads((src / "meta.json").read_text(encoding="utf-8"))
+    files = _verified_files(src, manifest, EXPORT_FILES)
+    meta = json.loads(files["meta.json"])
     datasets = []
-    for path in sorted((src / "datasets").glob("*.json")) if (src / "datasets").exists() else []:
-        d = json.loads(path.read_text(encoding="utf-8"))
+    for name in sorted(n for n in files if re.fullmatch(r"datasets/[^/]+\.json", n)):
+        d = json.loads(files[name])
         if d["entity"] not in DATA_ENTITIES or sha256_json(d["payload"]) != d["sha256"]:
-            raise ProjectError(f"{path} payload does not match its sha256")
+            raise ProjectError(f"{src / name} payload does not match its sha256")
         datasets.append(d)
-    events = [Event.from_dict(row) for row in _read_lines(src / "events.jsonl")]
-    versions = json.loads((src / "versions.json").read_text(encoding="utf-8"))
-    results = _read_lines(src / "version_results.jsonl")
-    notes = _read_lines(src / "notes.jsonl")
+    unlisted = sorted(
+        p.relative_to(src).as_posix() for p in (src / "datasets").glob("*.json")
+        if p.relative_to(src).as_posix() not in files
+    ) if (src / "datasets").is_dir() else []
+    if unlisted:
+        raise ProjectError(f"{src}/manifest.json does not list {', '.join(unlisted)}")
+    expected = manifest.get("dataset_sha256")
+    if isinstance(expected, dict) and {str(d["id"]): d["sha256"] for d in datasets} != expected:
+        raise ProjectError(f"{src}: the datasets do not match manifest.json")
+    events = [Event.from_dict(row) for row in _lines(files["events.jsonl"])]
+    versions = json.loads(files["versions.json"])
+    results = _lines(files["version_results.jsonl"])
+    notes = _lines(files["notes.jsonl"])
 
     store = ProjectStore.create(
         new_project,

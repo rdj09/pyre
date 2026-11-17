@@ -200,5 +200,68 @@ class TestRejectedCommitLeavesNoTrace(_Tmp):
         self.assertEqual(a.store.replay().claims.to_dict(), a.state.claims.to_dict())
 
 
+class TestImportReadsOnlyVerifiedFiles(_Tmp):
+    """``import_project`` rebuilds a project only from files the manifest lists and that
+    match their sha256 -- nothing unlisted, nothing outside the export folder."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        from app.project.bundle import export_project
+
+        session = _demo_project(self.tmp / "p.freyja", "p")
+        session.update_settings("aggregate", {"random_seed": 7}, {"random_seed": 1})
+        session.save_version("v1")
+        session.close()
+        self.export = export_project(self.tmp / "p.freyja", self.tmp / "export")
+        self.manifest = json.loads((self.export / "manifest.json").read_text())
+
+    def _write_manifest(self) -> None:
+        (self.export / "manifest.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+
+    def _refused(self, message: str) -> None:
+        from app.project.bundle import import_project
+        from app.project.store import ProjectError
+
+        with self.assertRaises(ProjectError) as cm:
+            import_project(self.export, self.tmp / "copy.freyja")
+        self.assertIn(message, str(cm.exception))
+        self.assertFalse((self.tmp / "copy.freyja").exists())
+
+    def test_the_round_trip_still_works(self):
+        from app.project.bundle import import_project
+
+        with import_project(self.export, self.tmp / "copy.freyja") as store:
+            self.assertEqual(store.replay().settings, {"aggregate": {"random_seed": 7}})
+
+    def test_a_file_dropped_from_the_manifest_is_refused_not_trusted(self):
+        events = self.export / "events.jsonl"
+        events.write_text(events.read_text().replace('"new_value":7', '"new_value":666'))
+        del self.manifest["files_sha256"]["events.jsonl"]
+        self._write_manifest()
+        self._refused("does not list events.jsonl")
+
+    def test_an_unlisted_dataset_file_is_refused(self):
+        name = next(n for n in self.manifest["files_sha256"] if n.startswith("datasets/"))
+        del self.manifest["files_sha256"][name]
+        self._write_manifest()
+        self._refused(f"does not list {name}")
+
+    def test_names_outside_the_export_are_refused(self):
+        for name in ("../p.freyja/README.txt", "/etc/hostname", "datasets/../../x.json",
+                     "C:\\\\x.json"):
+            with self.subTest(name=name):
+                self.manifest["files_sha256"] = {
+                    **{k: v for k, v in self.manifest["files_sha256"].items()
+                       if not k.startswith(("..", "/", "C:"))},
+                    name: "0" * 64,
+                }
+                self._write_manifest()
+                self._refused("unsafe file name")
+
+    def test_a_missing_listed_file_is_a_project_error(self):
+        (self.export / "notes.jsonl").unlink()
+        self._refused("notes.jsonl cannot be read")
+
+
 if __name__ == "__main__":
     unittest.main()

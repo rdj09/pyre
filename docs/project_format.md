@@ -109,9 +109,11 @@ python -m app.project import-legacy data/workbench.db <new project> [--name NAME
 An export folder holds `README.txt`, `manifest.json` (counts, dataset sha256s and the
 sha256 of every file), `meta.json`, `datasets/NNNN-<entity>.json` (pretty JSON with the
 payload and its sha256), `events.jsonl`, `versions.json`, `version_results.jsonl`,
-`notes.jsonl` and every version folder. Import checks every file and every payload against
-its sha256 before writing anything and keeps every id and `seq`, so the new project replays
-to exactly the same state with the same sha256s.
+`notes.jsonl` and every version folder. Import reads only the files the manifest lists
+(plain relative paths inside the folder; every file the project is rebuilt from must be
+listed), checks each file and every payload against its sha256 before writing anything,
+and keeps every id and `seq`, so the new project replays to exactly the same state with
+the same sha256s.
 
 ## Legacy `data/workbench.db`
 
