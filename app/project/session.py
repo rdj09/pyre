@@ -172,17 +172,23 @@ class ProjectSession:
                     user=d.user or user,
                 )
             )
+        # The edited frame, cached for the trial replay under the seq this edit will get. It
+        # names that seq's content, so it must go if the edit is not stored under it.
+        hint_key: Optional[tuple] = None
         if hint is not None:
             entity, frame, rebuilt = hint
             ds = self.state.datasets.get(entity)
             if ds is not None:
                 prior = tuple(e.seq for e in self.state.active if e.entity == entity)
-                self.store.cache.put((entity, ds.id, (*prior, last + 1)), (frame, rebuilt))
+                hint_key = (entity, ds.id, (*prior, last + 1))
+                self.store.cache.put(hint_key, (frame, rebuilt))
         try:
             trial = ev.replay(
                 {**datasets, **provisional}, [*events, *trial_events], cache=self.store.cache
             )
         except ReplayError as exc:
+            if hint_key is not None:
+                self.store.cache.discard(hint_key)
             raise EditRejected(str(exc)) from exc
         to_store = [
             replace(t, dataset_id=d.dataset_id) if (d.dataset_id or 0) < 0 else t
@@ -191,11 +197,15 @@ class ProjectSession:
         try:
             stored, committed = self.store.commit(new_datasets, to_store)
         except ProjectError as exc:  # another writer got in first
+            if hint_key is not None:
+                self.store.cache.discard(hint_key)
             self.state = self.store.replay()
             raise EditRejected(f"the project changed elsewhere; try again ({exc})") from exc
         if [e.seq for e in committed] != [e.seq for e in trial_events] or [
             e.dataset_id for e in committed
         ] != [e.dataset_id for e in trial_events]:
+            if hint_key is not None:
+                self.store.cache.discard(hint_key)
             self.state = self.store.replay()
         else:
             self.state = trial

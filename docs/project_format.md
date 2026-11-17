@@ -35,8 +35,9 @@ SQLite with `journal_mode=WAL`, `synchronous=FULL` and `foreign_keys=ON`. Every 
 value is JSON **text** in one canonical form — compact, keys sorted, UTF-8, no NaN — checked
 with `json_valid`; there are no BLOBs or pickles. `datasets`, `edit_events` and `notes` are
 **append-only**: `BEFORE UPDATE` / `BEFORE DELETE` triggers abort with
-`"<table> is append-only"`. Each change is one transaction, committed before the workbench
-shows it.
+`"<table> is append-only"`, and a `BEFORE INSERT` trigger refuses a key already taken (so an
+`INSERT OR REPLACE` cannot rewrite a row in place either). Each change is one transaction,
+committed before the workbench shows it.
 
 | Table | Columns | Notes |
 |---|---|---|
@@ -108,9 +109,11 @@ python -m app.project import-legacy data/workbench.db <new project> [--name NAME
 An export folder holds `README.txt`, `manifest.json` (counts, dataset sha256s and the
 sha256 of every file), `meta.json`, `datasets/NNNN-<entity>.json` (pretty JSON with the
 payload and its sha256), `events.jsonl`, `versions.json`, `version_results.jsonl`,
-`notes.jsonl` and every version folder. Import checks every file and every payload against
-its sha256 before writing anything and keeps every id and `seq`, so the new project replays
-to exactly the same state with the same sha256s.
+`notes.jsonl` and every version folder. Import reads only the files the manifest lists
+(plain relative paths inside the folder; every file the project is rebuilt from must be
+listed), checks each file and every payload against its sha256 before writing anything,
+and keeps every id and `seq`, so the new project replays to exactly the same state with
+the same sha256s.
 
 ## Legacy `data/workbench.db`
 

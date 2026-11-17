@@ -274,9 +274,15 @@ pub fn splitmix64(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Seed of chunk `chunk_index`: `splitmix64(seed ^ chunk_index)`.
+/// Seed of chunk `chunk_index`: `splitmix64(splitmix64(seed) ^ chunk_index)`.
+///
+/// The seed is mixed before the chunk index is folded in. With `splitmix64(seed ^ k)`
+/// seeds that differ only in their low bits would share chunk streams: seeds 42 and 43
+/// both run chunks `{42 ^ k} = {43 ^ k}` for `k < 10` (in another order), i.e. the very
+/// same simulated years and so identical results. Mixing first spreads nearby seeds
+/// apart, so two seeds share a chunk stream only with probability ~`2^-64` per pair.
 pub fn chunk_seed(seed: u64, chunk_index: u64) -> u64 {
-    splitmix64(seed ^ chunk_index)
+    splitmix64(splitmix64(seed) ^ chunk_index)
 }
 
 fn chunk_rng(seed: u64, chunk_index: usize) -> Pcg64 {
@@ -589,11 +595,21 @@ mod tests {
     }
 
     #[test]
-    fn chunk_seed_is_splitmix64_of_seed_xor_index() {
+    fn chunk_seed_mixes_the_seed_before_the_index() {
         // First SplitMix64 output for state 0 (reference value of the published algorithm).
         assert_eq!(splitmix64(0), 0xE220_A839_7B1D_CDAF);
-        assert_eq!(chunk_seed(5, 3), splitmix64(5 ^ 3));
+        assert_eq!(chunk_seed(5, 3), splitmix64(splitmix64(5) ^ 3));
         assert_ne!(chunk_seed(5, 0), chunk_seed(5, 1));
+        // Nearby seeds share no chunk stream (seed ^ k alone made seeds 42 and 43 run the
+        // same chunks 0..10 in another order).
+        let streams = |seed: u64| -> std::collections::HashSet<u64> {
+            (0..64).map(|k| chunk_seed(seed, k)).collect()
+        };
+        for seed in [0u64, 1, 42, 20240101] {
+            for other in [seed + 1, seed + 2, seed + 8, seed ^ 63] {
+                assert!(streams(seed).is_disjoint(&streams(other)), "{seed} vs {other}");
+            }
+        }
     }
 
     #[test]

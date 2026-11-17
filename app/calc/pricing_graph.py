@@ -407,7 +407,9 @@ class PricingGraph:
                ["trended_claims", "years", "ibner_raw", "sim_fit_settings"],
                persist=True, codec=FITS_CODEC)
         g.node("sim_settings", _sim_settings, [ag], key_by_value=True)
-        g.node("ground_up_sims", _ground_up, ["freq_sev_fits", "sim_settings"],
+        # version 2: chunk streams seeded splitmix64(splitmix64(seed) ^ k) (cached runs of
+        # the old seeding must not be read back from a project's disk cache).
+        g.node("ground_up_sims", _ground_up, ["freq_sev_fits", "sim_settings"], version="2",
                expensive=True, persist=True, codec=GROUND_UP_CODEC, weight=_ground_up_weight)
         g.node("assumptions", assumption_values, [ag], key_by_value=True)
         g.node("exposure_curve", _exposure_curve, [ex, "claims"],
