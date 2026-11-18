@@ -154,6 +154,29 @@ produce no `git diff` for `app/assets/brand/*.svg`.
       and `latest_incurred_after_terms`, the amount developed into `ultimate` — so a
       developed year can exceed the aggregate limit
       ([Models: burn cost](models.md#burn-cost)).
+    - **Choosing the years** — the burn cost's per-year table has two tick columns, two
+      independent selections; every year is ticked by default, and so is a year that
+      arrives with new data. Untick, then **Run burn cost**: the line above the table shows
+      the resulting Cape Cod ELR and each selection's years (so do the notes).
+        - **In Cape Cod ELR**: the years the Cape Cod ELR is estimated from
+          (`ELR = Σ C / Σ P / LDF` over the ticked years). Every year whose method is
+          (generalised) Cape Cod is still projected with that ELR, ticked or not.
+        - **In weighted burn cost**: the years averaged into the weighted burn cost
+          (`Σ weight × burn cost / Σ weight` over the ticked years). An unticked year counts
+          for nothing whatever its weight; a weight still scales a ticked year.
+        - Changing one selection never moves the other: the Cape Cod ticks change the ELR
+          and the Cape Cod years' burn costs (and so the weighted figure), never which years
+          are averaged or their weights; the weighted ticks change only the weighted burn
+          cost.
+        - The by-year output shows `in_cape_cod_elr`, `in_weighted_burn_cost` and
+          `cape_cod_elr` (the ELR each Cape Cod year is projected with), the headline
+          `cape_cod_elr`. Unticking every year with exposure and claims from the ELR leaves
+          the Cape Cod years without a burn cost, and a note asks for one.
+        - The choices are stored as `cape_cod_excluded_years` / `weighted_excluded_years`
+          (the unticked years; a year no longer in the data is kept, so reloading data does
+          not lose it). With a project open each change is a setting change in **Changes**,
+          undoable. The pricing report's burn-cost table and the workbook's
+          `BurnCostByYear` sheet show both selections and the ELR.
     - **Exposure rating** shows the implied increased limits factors
       (curve value relative to a base position). With *Parameter source* set
       to *fitted*, the selected curve type is fitted to the claims' empirical
