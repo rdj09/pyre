@@ -108,8 +108,8 @@ for each (layer, modelling year): aggregate deductible, aggregate limit or reins
 capacity, and for `AGGREGATE_STOP_LOSS` the year's ground-up total
 (`data.aggregate_ground_up_claims`). The formulas are in
 [Treaty: annual terms](treaty.md#annual-terms-aggregate-deductible-aggregate-limit-reinstatements-stop-loss);
-default terms leave the sums unchanged. `BurnCostModel` still works from the
-per-occurrence aggregates.
+default terms leave the sums unchanged. `BurnCostModel` applies the same annual terms to
+each year's reported layer loss before developing it (see [Burn cost](#burn-cost)).
 
 !!! note "Cached derived values"
     `trended_claims`, `trended_exposures`, `subject_contract_claims`,
@@ -203,6 +203,29 @@ from pyre.models.Experience.burn_cost import BurnCostModel
 model = BurnCostModel(model_data=data, layer_id=1)
 print(model.calculate_burn_cost())  # {2023: 0.16666...}
 ```
+
+For each modelling year the burn cost:
+
+1. takes the year's **reported** (undeveloped) layer loss — the sum of the per-claim ceded
+   `latest_incurred`, or for an `AGGREGATE_STOP_LOSS` layer the year's ground-up
+   `latest_incurred` (`data.aggregate_ground_up_claims`);
+2. applies the layer's **annual terms** to it — aggregate deductible, annual capacity
+   (aggregate limit, bounded by the reinstatements for an XoL layer) and stop loss — with
+   the same `RILayer.annual_ceded` that `summarize_by_layer_year` uses
+   ([Treaty: annual terms](treaty.md#annual-terms-aggregate-deductible-aggregate-limit-reinstatements-stop-loss));
+   `model.reported_layer_losses()` returns these post-terms amounts, which equal the
+   by-layer-year table's `ceded_incurred`;
+3. **then** develops that amount with the year's projection method (chain ladder, BF,
+   Cape Cod — the Cape Cod prior is built from the post-terms amounts too) and divides the
+   ultimate by the earned exposure.
+
+!!! note "Terms before development"
+    Because the terms are applied to the reported loss **before** development, a developed
+    year can exceed the aggregate limit (2m reported at the 2m limit, developed by 1.25,
+    gives 2.5m), and a year inside the aggregate deductible stays at 0 under chain ladder
+    however large its development factor. That is the chosen convention. Default terms
+    (aggregate deductible 0, aggregate limit 0, no reinstatements) leave the numbers as they
+    were. Hand-computed cases: `tests/test_burn_cost_terms.py`.
 
 Projection method selection (`ProjectionMethods`), year weighting, a priori
 loss ratios, and development patterns are constructor arguments — see the

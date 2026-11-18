@@ -145,7 +145,12 @@ produce no `git diff` for `app/assets/brand/*.svg`.
       is the **pricing trend**: by layer-year results, burn cost, the fits and the
       simulation all use the trended claims and exposures (the triangles and
       development pattern use the untrended claims). The default 0 leaves them
-      un-trended.
+      un-trended. The layer's annual terms (aggregate deductible, capacity, stop
+      loss) are applied to each year's reported loss *before* development: the
+      by-year table shows `latest_incurred` (for a stop loss, the ground-up total)
+      and `latest_incurred_after_terms`, the amount developed into `ultimate` — so a
+      developed year can exceed the aggregate limit
+      ([Models: burn cost](models.md#burn-cost)).
     - **Exposure rating** shows the implied increased limits factors
       (curve value relative to a base position). With *Parameter source* set
       to *fitted*, the selected curve type is fitted to the claims' empirical

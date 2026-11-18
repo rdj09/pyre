@@ -1,9 +1,9 @@
-from typing import Any, Callable, Dict, Hashable, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Hashable, List, Mapping, Optional, Tuple, TypeVar
 
 from ...claims.claims import Claim, ClaimDevelopmentHistory, Claims
 from ...exposures.exposures import Exposures
 from ...models.trending import Trending
-from ...treaty.contracts import RIContract
+from ...treaty.contracts import RIContract, RILayer
 
 _T = TypeVar("_T")
 
@@ -394,6 +394,36 @@ class ExperienceModelData:
         return exposures_by_year
 
 
+def is_stop_loss(layer: Optional[RILayer]) -> bool:
+    """Whether ``layer`` is an AGGREGATE_STOP_LOSS, whose annual terms attach to the year's
+    ground-up total (:attr:`ExperienceModelData.aggregate_ground_up_claims`)."""
+    return layer is not None and layer.layer_type.name == "AGGREGATE_STOP_LOSS"
+
+
+def annual_ceded_amounts(layer: Optional[RILayer], values: Mapping[str, Any],
+                         ground_up: Mapping[str, Any]) -> Tuple[float, float]:
+    """``(ceded_paid, ceded_incurred)`` of one (layer, modelling year) after the layer's
+    annual terms (spec section 4.2 steps 2-4), each applied separately with
+    :meth:`RILayer.annual_ceded`: ``min(max(base - aggregate_attachment, 0),
+    aggregate_capacity)``.
+
+    ``values`` is the year's entry of :attr:`ExperienceModelData.aggregate_subject_contract_claims`
+    (``base`` = the sum of the per-claim ceded amounts) and ``ground_up`` the year's entry of
+    :attr:`ExperienceModelData.aggregate_ground_up_claims` (``base`` for an AGGREGATE_STOP_LOSS;
+    unused, and may be empty, for every other type). ``layer=None`` applies no terms. Default
+    terms (no aggregate deductible, limit 0, no reinstatements) return non-negative sums
+    unchanged.
+    """
+    paid = values.get("latest_paid", 0.0)
+    incurred = values.get("latest_incurred", 0.0)
+    if layer is None:
+        return paid, incurred
+    return (
+        layer.annual_ceded(paid, ground_up.get("latest_paid", 0.0)),
+        layer.annual_ceded(incurred, ground_up.get("latest_incurred", 0.0)),
+    )
+
+
 def summarize_by_layer_year(model_data: ExperienceModelData) -> List[Dict[str, Any]]:
     """One row per (layer_id, modelling_year) from model_data's aggregated claims/exposures.
 
@@ -417,21 +447,16 @@ def summarize_by_layer_year(model_data: ExperienceModelData) -> List[Dict[str, A
     aggregate_claims = model_data.aggregate_subject_contract_claims
     aggregate_exposures = model_data.aggregate_exposures
     ground_up: Dict[int, Dict[str, Any]] = {}
-    if any(layer.layer_type.name == "AGGREGATE_STOP_LOSS" for layer in layers.values()):
+    if any(is_stop_loss(layer) for layer in layers.values()):
         ground_up = model_data.aggregate_ground_up_claims
 
     rows: List[Dict[str, Any]] = []
     for layer_id, year_agg in aggregate_claims.items():
         layer = layers.get(layer_id)
         for modelling_year, values in year_agg.items():
-            ceded_paid = values["latest_paid"]
-            ceded_incurred = values["latest_incurred"]
-            if layer is not None:
-                gross = ground_up.get(modelling_year, {})
-                ceded_paid = layer.annual_ceded(ceded_paid, gross.get("latest_paid", 0.0))
-                ceded_incurred = layer.annual_ceded(
-                    ceded_incurred, gross.get("latest_incurred", 0.0)
-                )
+            ceded_paid, ceded_incurred = annual_ceded_amounts(
+                layer, values, ground_up.get(modelling_year, {})
+            )
             earned_premium = aggregate_exposures.get(modelling_year, {}).get("earned", 0.0)
             loss_ratio = (ceded_incurred / earned_premium) if earned_premium else None
             rows.append(

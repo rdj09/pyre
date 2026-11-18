@@ -89,9 +89,12 @@ class RILayer:
     def loss_to_layer_many(self, amounts: Sequence[float]) -> list[float]: ...
     @property
     def aggregate_capacity(self) -> float:
-        """Annual capacity: ``aggregate_limit`` if > 0; else ``occurrence_limit * (1 + k)``
-        for an ``EXCESS_OF_LOSS``/``FRANCHISE_DEDUCTIBLE`` layer with ``k > 0``
-        reinstatements; else ``inf`` (legacy 0/0 = unlimited)."""
+        """Annual capacity. For an ``EXCESS_OF_LOSS``/``FRANCHISE_DEDUCTIBLE`` layer with
+        ``k > 0`` reinstatements: ``min(aggregate_limit, occurrence_limit * (1 + k))``, or
+        ``occurrence_limit * (1 + k)`` when ``aggregate_limit`` is 0 -- the reinstatements
+        bound the capacity even when the aggregate limit is larger. Otherwise (``k = 0``,
+        or any other contract type, whose reinstatements are ignored): ``aggregate_limit``
+        if > 0, else ``inf`` (legacy 0/0 = unlimited)."""
     def annual_ceded(self, recoveries_total: float, ground_up_total: float) -> float:
         """One year's ceded loss: ``min(max(base - aggregate_attachment, 0),
         aggregate_capacity)`` with ``base = ground_up_total`` for ``AGGREGATE_STOP_LOSS``

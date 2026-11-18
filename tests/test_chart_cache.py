@@ -25,6 +25,7 @@ from app.diagnostics import (
     waterfall_frame,
 )
 from app.models_service import DEFAULT_SETTINGS, MODEL_KEYS, run_model
+from app.service import build_layer
 from pyre import Triangle
 from tests.test_app_models_service import _demo_model_data, _rich_model_data
 
@@ -66,6 +67,26 @@ class TestChartData(unittest.TestCase):
         df = layer_erosion_frame(self.byly, layers)
         row = df.iloc[0]
         self.assertAlmostEqual(row["utilisation"], row["ceded_incurred"] / row["capacity"])
+
+    def test_erosion_capacity_is_the_engine_capacity(self):
+        # 400k xs 100k with 1 reinstatement and AL 5m: min(5m, 400k x (1 + 1)) = 800k --
+        # the engine's capacity, not the AL (diagnostics and pricing cap at the same place).
+        layer = build_layer({"layer_id": 1, "layer_name": "XL 1", "layer_type": "EXCESS_OF_LOSS",
+                             "occurrence_attachment": 100_000, "occurrence_limit": 400_000,
+                             "aggregate_limit": 5_000_000, "number_of_reinstatements": 1})
+        self.assertEqual(layer.aggregate_capacity, 800_000.0)
+        self.assertEqual(layer_capacity(layer), 800_000.0)
+        layer.aggregate_limit = 600_000.0  # below 800k: the AL
+        self.assertEqual(layer_capacity(layer), 600_000.0)
+        layer.aggregate_limit = 0.0  # reinstatements only: 400k x 2
+        self.assertEqual(layer_capacity(layer), 800_000.0)
+        # Unlimited (0/0, or reinstatements on a quota share, which are ignored): drawn
+        # against one occurrence limit.
+        layer.number_of_reinstatements = 0
+        self.assertEqual(layer_capacity(layer), 400_000.0)
+        qs = build_layer({"layer_id": 2, "layer_name": "QS", "layer_type": "QUOTA_SHARE",
+                          "occurrence_limit": 1_000_000, "number_of_reinstatements": 2})
+        self.assertEqual(layer_capacity(qs), 1_000_000.0)
 
     def test_waterfall_stages_per_layer(self):
         df = waterfall_frame(self.data.claims, self.byly, list(self.data.ri_contract.layers))

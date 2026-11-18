@@ -38,6 +38,7 @@ from pyre.enums import CurveType, FrequencyDistribution, SeverityDistribution
 from pyre.models.AggregateFeatures.aggregate_features import AggregateFeatures, ModellingAssumptions
 from pyre.models.AggregateFeatures.simulation_engine import Simulation
 from pyre.models.Experience.burn_cost import BurnCostModel, ProjectionMethods
+from pyre.models.Experience.experience_preparer import is_stop_loss
 from pyre.models.Experience.frequency_severity import FitResult, FrequencyFit, SeverityFit
 from pyre.models.Exposure.exposure_curve_functions import (
     ExposureCurveType,
@@ -310,10 +311,19 @@ def burn_cost_output(
     claim_trend: Mapping[int, float],
     exposure_trend: Mapping[int, float],
     triangle: Triangle,
+    layer: Optional[RILayer] = None,
+    ground_up_agg: Optional[Mapping[int, Mapping[str, Any]]] = None,
 ) -> ModelOutput:
     """One layer's burn cost from its (trended) per-year claim aggregates
     (``ExperienceModelData.aggregate_subject_contract_claims[layer_id]``), the trended
-    exposure aggregates, the development pattern and the incurred triangle (ultimates)."""
+    exposure aggregates, the development pattern and the incurred triangle (ultimates).
+
+    ``layer``'s annual terms (aggregate deductible, capacity, stop loss) are applied to each
+    year's reported loss before development (``BurnCostModel``); a stop loss attaches to
+    ``ground_up_agg`` (``ExperienceModelData.aggregate_ground_up_claims``). ``layer=None``
+    applies no annual terms. In ``by_year``, ``latest_incurred`` is the year's reported
+    total the terms apply to (the ground-up total for a stop loss) and
+    ``latest_incurred_after_terms`` what is developed into ``ultimate``."""
     notes = list(pattern_notes)
     years = list(years)
     method_by_year = _year_map(settings["method_by_year"], str)
@@ -324,19 +334,25 @@ def burn_cost_output(
     a_priori = {y: a_priori_by_year.get(y, float(settings["a_priori"])) for y in years}
     dev = {y: pattern.get(y, 1.0) for y in years}
 
+    ground_up = ground_up_agg or {}
     view = SimpleNamespace(
         exposures=SimpleNamespace(modelling_years=years),
         aggregate_subject_contract_claims={layer_id: layer_claims},
         aggregate_exposures=exposures_agg,
+        aggregate_ground_up_claims=ground_up,
+        ri_contract=SimpleNamespace(layers=[layer]) if layer is not None else None,
     )
     model = BurnCostModel(view, layer_id, weights, methods, dev, a_priori)  # type: ignore[arg-type]
     burn = model.calculate_burn_cost()
+    after_terms = model.reported_layer_losses()
+    base = ground_up if is_stop_loss(layer) else layer_claims
     rows = []
     for year in sorted(burn):
         earned = exposures_agg[year]["earned"]
         rows.append({
             "modelling_year": year,
-            "latest_incurred": float(layer_claims[year].get("latest_incurred", 0.0)),
+            "latest_incurred": float(base.get(year, {}).get("latest_incurred", 0.0)),
+            "latest_incurred_after_terms": float(after_terms[year]),
             "earned": float(earned),
             "dev_factor": dev[year],
             "method": methods[year].name,
@@ -348,8 +364,9 @@ def burn_cost_output(
             "burn_cost": burn[year],
         })
     by_year = pd.DataFrame(rows, columns=[
-        "modelling_year", "latest_incurred", "earned", "dev_factor", "method", "a_priori",
-        "weight", "claim_trend_factor", "exposure_trend_factor", "ultimate", "burn_cost",
+        "modelling_year", "latest_incurred", "latest_incurred_after_terms", "earned",
+        "dev_factor", "method", "a_priori", "weight", "claim_trend_factor",
+        "exposure_trend_factor", "ultimate", "burn_cost",
     ])
     if by_year.empty:
         return ModelOutput(notes=notes + [f"Layer {layer_id}: no years with claims and exposure."])
@@ -375,7 +392,9 @@ def burn_cost_output(
 
 def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
     data, claim_trend, exposure_trend = _trended(settings, data)
-    layer_id = burn_cost_layer_id(settings, list(data.ri_contract.layers))
+    layers = list(data.ri_contract.layers)
+    layer_id = burn_cost_layer_id(settings, layers)
+    layer = next((lyr for lyr in layers if lyr.layer_id == layer_id), None)
     tri = Triangle.from_claims(data.claims, value_type="incurred")
     pattern, notes = development_pattern_from_triangle(
         tri, settings["dev_source"], float(settings["tail_factor"]),
@@ -384,7 +403,8 @@ def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> Model
     return burn_cost_output(
         settings, layer_id, list(data.exposures.modelling_years),
         data.aggregate_subject_contract_claims.get(layer_id, {}), data.aggregate_exposures,
-        pattern, notes, claim_trend, exposure_trend, tri,
+        pattern, notes, claim_trend, exposure_trend, tri, layer=layer,
+        ground_up_agg=data.aggregate_ground_up_claims if is_stop_loss(layer) else None,
     )
 
 

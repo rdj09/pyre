@@ -23,17 +23,28 @@ Note — [casact.org](https://www.casact.org/sites/default/files/old/studynotes_
 ## Annual terms: aggregate deductible, aggregate limit, reinstatements, stop loss
 
 For each year (each simulated year in `Simulation`, each modelling year in
-`summarize_by_layer_year`) a layer's ceded loss is:
+`summarize_by_layer_year` and in `BurnCostModel`) a layer's ceded loss is:
 
 1. Per-occurrence recoveries `r_i = loss_to_layer_fn(x_i)` for the year's ground-up
    losses `x_i` (table above).
 2. `AGGREGATE_STOP_LOSS`: the annual ground-up sum `S = Σ x_i`, then
    `C = min(max(S − aggregate_attachment, 0), cap)`. The occurrence terms are ignored.
 3. Every other type: `R = Σ r_i`, then `C = min(max(R − aggregate_attachment, 0), cap)`.
-4. `cap = aggregate_limit` if it is > 0; otherwise `occurrence_limit × (1 + number_of_reinstatements)`
-   for an `EXCESS_OF_LOSS` or `FRANCHISE_DEDUCTIBLE` layer with reinstatements;
-   otherwise unlimited. So the legacy `aggregate_limit = 0` with no reinstatements
-   stays unlimited, and default terms give exactly the old numbers.
+4. The annual capacity `cap`, with `L = occurrence_limit` and `k = number_of_reinstatements`
+   (counted only for an `EXCESS_OF_LOSS` or `FRANCHISE_DEDUCTIBLE` layer; `k = 0` for every
+   other type):
+
+   | `aggregate_limit` | `k` | `cap` |
+   |---|---|---|
+   | > 0 | > 0 | `min(aggregate_limit, L × (1 + k))` |
+   | > 0 | 0 | `aggregate_limit` |
+   | 0 | > 0 | `L × (1 + k)` |
+   | 0 | 0 | unlimited |
+
+   The reinstatements bound the capacity even when the aggregate limit is larger: 1m xs 1m
+   with one reinstatement and an aggregate limit of 5m can pay at most 2m a year. So the
+   legacy `aggregate_limit = 0` with no reinstatements stays unlimited, and default terms
+   give exactly the old numbers.
 5. Reinstatement premium factor, pro rata as to amount (not time), with
    `L = occurrence_limit`, `k = number_of_reinstatements` and
    `rate_j = reinstatement_cost[j]` (a missing `j` is a free reinstatement):
@@ -48,7 +59,7 @@ For each year (each simulated year in `Simulation`, each modelling year in
 
 | Member | Returns |
 |---|---|
-| `aggregate_capacity` | `cap` from step 4 (`inf` when unlimited) |
+| `aggregate_capacity` | `cap` from step 4 (`inf` when unlimited); the workbench's layer-erosion chart measures against it too |
 | `annual_ceded(recoveries_total, ground_up_total)` | `C` from steps 2–3 (uses `ground_up_total` for a stop loss, `recoveries_total` otherwise) |
 | `reinstatement_premium_factor(annual_ceded)` | `f` from step 5 |
 
@@ -70,6 +81,12 @@ layer = RILayer(
 c = layer.annual_ceded(180.0, 330.0)       # 180.0 (below cap 300)
 f = layer.reinstatement_premium_factor(c)  # 1.0 * 100/100 + 0.5 * 80/100 = 1.4
 ```
+
+In experience rating the terms apply to each modelling year's **reported** losses.
+`BurnCostModel` applies them before development: it develops the post-terms reported
+amount, so a developed year can exceed the aggregate limit (or sit above 0 under BF inside
+the aggregate deductible). That is the chosen convention — see
+[Models: burn cost](models.md#burn-cost).
 
 The same terms run in Rust over many years at once: `pyre._core.apply_layers(ground_up,
 layers)` returns `{layer_id: {"ceded": [...], "reinstatement_premium_factor": [...]}}`

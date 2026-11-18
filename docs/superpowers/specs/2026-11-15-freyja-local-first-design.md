@@ -173,8 +173,12 @@ For each simulated year (and each modelling year in experience rating):
 2. `AGGREGATE_STOP_LOSS`: annual `S = Σ x_i` (ground-up),
    `C = min(max(S − aggregate_attachment, 0), cap)` — occurrence terms ignored.
 3. Other types: `R = Σ r_i`, then `C = min(max(R − aggregate_attachment, 0), cap)`.
-4. `cap = aggregate_limit` if > 0; else `occurrence_limit × (1 + number_of_reinstatements)`
-   if `number_of_reinstatements > 0` (XoL family); else unlimited. (Legacy: 0/0 = unlimited.)
+4. With `L = occurrence_limit` and `k = number_of_reinstatements` (counted for the XoL
+   family only — `EXCESS_OF_LOSS`, `FRANCHISE_DEDUCTIBLE` — and 0 for every other type):
+   `cap = min(aggregate_limit, L × (1 + k))` if `aggregate_limit > 0` and `k > 0`;
+   `aggregate_limit` if > 0 and `k = 0`; `L × (1 + k)` if only `k > 0`; else unlimited.
+   (Legacy: 0/0 = unlimited.) Amended: the reinstatements bound the capacity even when the
+   aggregate limit is larger — before, `aggregate_limit > 0` was the capacity on its own.
 5. Reinstatement premium factor, pro rata as to amount (not time):
    `f = Σ_{j=1..k} rate_j × min(max(C − (j−1)·L, 0), L) / L`, `rate_j = reinstatement_cost[j]`
    (missing j → 0), `L = occurrence_limit`. Reinstatement premium = `f × deposit premium`.
@@ -188,7 +192,11 @@ distribution (conservative: reinstatement income not netted). Cite Clark (1996/2
 
 Experience rating: `summarize_by_layer_year` applies steps 2–4 per (layer, modelling
 year) to `ceded_paid` and `ceded_incurred`. Columns are unchanged, so defaults give
-today's numbers. The per-loss `loss_to_layer_fn` keeps its signature.
+today's numbers. The per-loss `loss_to_layer_fn` keeps its signature. Amended:
+`BurnCostModel` applies steps 2–4 to each modelling year's reported (undeveloped) layer
+loss with the same functions, then develops the post-terms amount (chain ladder, BF, Cape
+Cod prior and projection), so a developed year can exceed the aggregate limit — the chosen
+convention.
 
 ### 4.3 Stop wasted recomputation (R1)
 
