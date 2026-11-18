@@ -320,6 +320,7 @@ class Snapshot:
         self.label = label
         self.owner = owner  # the project session it belongs to (None: none)
         self.jobs: dict[str, Job] = {}  # graph name -> the job simulating it
+        self.seen: dict[str, Progress] = {}  # graph name -> the progress last reported
         self.failures = 0
         self.error: Optional[str] = None
         self.result: Optional[CalcResult] = None
@@ -652,12 +653,13 @@ class LiveCalc:
         if self.worker is None:
             return set()
         self._start_due()
-        arrived = {(p.channel, p.generation) for p in self.worker.poll()}
+        # The worker may be shared with other sessions' calculators, and whichever polls
+        # first drains its one event queue and folds the progress into the jobs: so what is
+        # new is read from each job's own state, not from what this call happened to drain.
+        self.worker.poll()
         changed: set[str] = set()
         provided = False
         for name, job in list(self._jobs.items()):
-            if (job.channel, job.generation) not in arrived:
-                continue
             if job.done:
                 self.graphs[name].graph.provide("ground_up_sims", job.ground_up(),
                                                 key=job.spec.key)
@@ -670,8 +672,6 @@ class LiveCalc:
             for gname, job in list(snap.jobs.items()):
                 if job.channel != self._snapshot_channel(snap, gname):
                     continue  # a graph's job lent to the snapshot: the graph folds it in
-                if (job.channel, job.generation) not in arrived:
-                    continue
                 if job.done:
                     snap.graphs[gname].graph.provide("ground_up_sims", job.ground_up(),
                                                      key=job.spec.key)
@@ -683,19 +683,23 @@ class LiveCalc:
                     if snap.failures >= 2:
                         snap.error = job.error
                     changed |= self._fail(job)
-                else:
+                elif snap.seen.get(gname) is not job.latest:
+                    snap.seen[gname] = job.latest
                     changed.add("saving")
         if provided:
             for graph in GRAPHS:  # the memo is shared: both graphs may use it
                 changed |= self._evaluate(graph)
         for name in GRAPHS:
             serving = self._serving(name)
-            if serving is None or (serving.channel, serving.generation) not in arrived:
+            if serving is None:
                 continue
+            moved = False
             for key, st in self._status[name].items():
-                if st.updating:
+                if st.updating and st.progress is not serving.latest:
                     self._status[name][key] = Status(UPDATING, serving.latest)
-            changed.add("progress" if name == "current" else "original")
+                    moved = True
+            if moved:
+                changed.add("progress" if name == "current" else "original")
         changed |= self._advance_snapshots()
         changed |= self._push()
         self._notify(changed)
