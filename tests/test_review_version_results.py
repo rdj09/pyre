@@ -65,3 +65,89 @@ class TestAnotherSessionPollingTheSharedWorker(_SlowCase):
         self.assertTrue(self.state.calc.final())
         self.assertEqual(self.state.model_outputs["aggregate"].headline,
                          store.version_results(vid)["aggregate"]["outputs"]["headline"])
+
+
+class TestTheWorkerDies(_SlowCase):
+    """The worker process dies (every chunk fails with ``BrokenProcessPool``): the save
+    says so instead of waiting forever, the version stays pending in the project, and its
+    results arrive when the project is next opened."""
+
+    def _die(self) -> None:
+        from concurrent.futures.process import BrokenProcessPool
+
+        while self.executor.tasks:
+            future, _fn, _args = self.executor.tasks.pop(0)
+            if future.set_running_or_notify_cancel():
+                future.set_exception(BrokenProcessPool("the worker process died"))
+
+    def test_a_version_saved_while_the_worker_dies(self):
+        from app.persistence import save_project_version as save
+        from app.state import WorkbenchState
+        from app.project.session import ProjectSession
+
+        vid = save(self.state, "Quote 1")
+        record = self.state.version_saves[vid]
+        for _ in range(10):  # the job, and the snapshot's own retries, all die
+            self._die()
+            self.state.calc.poll()
+            if record.done:
+                break
+        self.assertTrue(record.done, "the save is still waiting for a dead worker")
+        self.assertFalse(record.ok)
+        self.assertIn("failed", record.message)
+        store = self.state.project.store
+        self.assertIn("aggregate", store.pending_results()[vid])
+        self.assertEqual(self.state.calc.snapshots(), [])
+        path = self.state.project.path
+        self.state.close_project()
+        reopened = WorkbenchState()  # inline: the pending version resumes
+        reopened.open_project(ProjectSession.open(path))
+        self.addCleanup(reopened.close_project)
+        store = reopened.project.store
+        self.assertEqual(store.pending_results(), {})
+        self.assertEqual(store.version_results(vid)["aggregate"]["outputs"],
+                         self._inline_aggregate(store, vid))
+
+
+class TestClosedBeforeTheResultsArrive(_SlowCase):
+    def test_nothing_is_written_into_a_closed_project(self):
+        from app.project.store import LOCK_NAME
+
+        vid = save_project_version(self.state, "Quote 1")
+        project = self.state.project
+        path = project.path
+        folder = project.store.path / project.store.version(vid).export_dir
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        self.state.close_project()
+        self.assertEqual(self.state.calc.snapshots(), [])
+        for _ in range(20):  # the simulation finishes after the project was closed
+            self.executor.run()
+            self.state.calc.poll()
+        self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        self.assertFalse((path / LOCK_NAME).exists())
+        self.assertTrue(self.state.version_saves == {} or not any(
+            s.ok and s.done for s in self.state.version_saves.values()))
+
+
+class TestAFallbackExportIsNamedProvisional(_SlowCase):
+    def test_final_button_clicked_as_an_edit_restarts_the_simulation(self):
+        from app.pages.results import build_results_page
+        from tests.test_nonblocking import _downloads
+
+        self._finish()
+        page = build_results_page(self.state)
+        final = next(b for b in _downloads(page) if b.filename.endswith("pricing-report.html"))
+        self.assertFalse(final.disabled)
+        # An edit restarts the simulation; the click was already on its way.
+        self.state.apply_project(lambda p: p.set_cell("claims", 3, "cumulative_incurred", 8e5))
+        self.state.calc.poll()  # the new simulation starts
+        self.executor.run(1)
+        self.state.calc.poll()  # 1,000 of its years are in
+        html = final.callback().getvalue().decode("utf-8")
+        self.assertIn('content="provisional"', html)
+        self.assertTrue(final.filename.endswith("pricing-report-provisional.html"),
+                        final.filename)
+        self._finish()
+        html = final.callback().getvalue().decode("utf-8")
+        self.assertIn('content="final"', html)
+        self.assertTrue(final.filename.endswith("pricing-report.html"), final.filename)
