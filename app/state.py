@@ -72,6 +72,9 @@ class WorkbenchState:
     project_version_id: Optional[int] = None
     # The reactive calculation graph (inline unless the app gives it the worker).
     calc: LiveCalc = field(default_factory=LiveCalc, repr=False, compare=False)
+    # Versions saved this session whose results may still be on their way (version id ->
+    # ``app.persistence.VersionSave``): saving never waits for the simulation.
+    version_saves: dict[int, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.calc.bind(self)
@@ -92,11 +95,15 @@ class WorkbenchState:
         """Make ``session`` the source of truth; everything from the previous session goes.
 
         Inputs, settings and working notes come from the project; results and model runs
-        start empty (restore a version to see its saved results).
+        start empty (restore a version to see its saved results). Versions whose results
+        were still pending when the project was last closed are picked up again.
         """
+        from app.persistence import resume_version_results
+
         if self.project is not None and self.project is not session:
             self.project.close()
         self.project = session
+        self.version_saves = {}
         self.project_version_id = None
         self.loaded_version_id = None
         self.results = None
@@ -110,14 +117,18 @@ class WorkbenchState:
         self.notes = {key: note.markdown for key, note in self.notes_baseline.items()}
         self.calc.forget_pushed()
         self.recalculate()
+        resume_version_results(self)
 
     def close_project(self) -> None:
-        """Close the project; the data stays on screen as an unsaved in-memory session."""
+        """Close the project; the data stays on screen as an unsaved in-memory session
+        (results still pending for its versions follow when it is opened again)."""
         self.calc.attach(None)
         if self.project is not None:
             self.project.close()
         self.project = None
         self.project_version_id = None
+        self.version_saves = {k: v for k, v in self.version_saves.items()
+                              if getattr(v, "legacy", False)}
 
     def sync_from_project(self) -> None:
         """Copy the project's replayed state (current + original data, settings and the

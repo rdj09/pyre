@@ -1,12 +1,13 @@
 """Command line for Freyja projects (no Panel needed).
 
-    python -m app.project info <project>
-    python -m app.project export <project> <folder>
+    python -m app.project info <project> [--force]
+    python -m app.project export <project> <folder> [--force]
     python -m app.project import <folder> <new project>
     python -m app.project import-legacy <workbench.db> <new project> [--name NAME]
 
 ``export`` writes the whole project as plain JSON files and ``import`` rebuilds an identical
 project from them (same datasets and sha256s, events, versions, results and notes).
+A project whose project.lock names another computer is refused unless ``--force``.
 """
 
 from __future__ import annotations
@@ -18,11 +19,13 @@ from typing import Optional, Sequence
 
 from app.project.bundle import export_project, import_project, replay_summary
 from app.project.migrate import import_legacy_db
-from app.project.store import ProjectError, ProjectStore
+from app.project.store import ProjectError, ProjectLockedElsewhere, ProjectStore
+
+FORCE_HELP = "open the project even if its project.lock says another computer has it open"
 
 
-def _info(project: Path) -> int:
-    with ProjectStore.open(project) as store:
+def _info(project: Path, force: bool = False) -> int:
+    with ProjectStore.open(project, force=force) as store:
         meta = store.meta()
         state = store.replay()
         versions = store.list_versions()
@@ -53,9 +56,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p_info = sub.add_parser("info", help="summarise a project")
     p_info.add_argument("project", type=Path)
+    p_info.add_argument("--force", action="store_true", help=FORCE_HELP)
     p_export = sub.add_parser("export", help="write a project as plain JSON files")
     p_export.add_argument("project", type=Path)
     p_export.add_argument("folder", type=Path)
+    p_export.add_argument("--force", action="store_true", help=FORCE_HELP)
     p_import = sub.add_parser("import", help="create a project from an export folder")
     p_import.add_argument("folder", type=Path)
     p_import.add_argument("new_project", type=Path)
@@ -67,9 +72,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         if args.command == "info":
-            return _info(args.project)
+            return _info(args.project, args.force)
         if args.command == "export":
-            out = export_project(args.project, args.folder)
+            out = export_project(args.project, args.folder, force=args.force)
             print(f"Exported {args.project} to {out}")
         elif args.command == "import":
             with import_project(args.folder, args.new_project) as store:
@@ -79,6 +84,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"Imported {len(report.versions)} legacy version(s) into {report.project_path}")
             for warning in report.warnings:
                 print(f"warning: {warning}")
+    except ProjectLockedElsewhere as exc:
+        print(f"error: {exc} To open it anyway, add --force.", file=sys.stderr)
+        return 1
     except ProjectError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

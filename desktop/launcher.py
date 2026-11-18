@@ -1,12 +1,13 @@
 """Freyja desktop launcher: serve the workbench on 127.0.0.1 and show it in a window.
 
-``python -m desktop [--project PATH] [--browser] [--port N]``
+``python -m desktop [--project PATH] [--force] [--browser] [--port N]``
 
 Kept thin, and every step is a function that runs without a display:
 
 * ``prepare_process`` -- process-wide settings, before anything imports the workbench;
-* ``prepare_project`` -- single instance per project (``project.lock``), and make the
-  project the one the workbench opens at start (the most recently used one);
+* ``prepare_project`` -- single instance per project (``project.lock``), a project another
+  computer has open only with ``--force``, and make the project the one the workbench opens
+  at start (the most recently used one);
 * ``start_server`` -- the Panel server on a background thread; returns once it answers;
 * ``choose_backend`` / ``run_window`` -- a pywebview window when pywebview and a GUI
   toolkit are available, otherwise ``open_browser`` + ``wait_until_closed``.
@@ -19,6 +20,7 @@ browser session ends): that destroys the sessions -- each closes its project, wh
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import json
 import logging
@@ -61,6 +63,7 @@ class Options:
     project: Optional[Path]
     browser: bool
     port: int
+    force: bool = False
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> Options:
@@ -71,6 +74,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> Options:
         "--project", type=Path, metavar="PATH", help="open this project folder (<name>.freyja)"
     )
     parser.add_argument(
+        "--force", action="store_true",
+        help="open the --project even if its project.lock says another computer has it open "
+             "(Freyja cannot check another computer; changes from two at once can conflict)",
+    )
+    parser.add_argument(
         "--browser", action="store_true", help="use the default web browser instead of a window"
     )
     parser.add_argument(
@@ -79,7 +87,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> Options:
     ns = parser.parse_args(argv)
     if not 0 <= ns.port <= 65535:
         parser.error("--port must be between 0 and 65535")
-    return Options(project=ns.project, browser=ns.browser, port=ns.port)
+    if ns.force and ns.project is None:
+        parser.error("--force needs --project")
+    return Options(project=ns.project, browser=ns.browser, port=ns.port, force=ns.force)
 
 
 # -- process --------------------------------------------------------------------------------
@@ -126,8 +136,8 @@ def project_in_use(folder: Path) -> Optional[str]:
     """Why ``folder`` is open in another Freyja process on this machine, or ``None``.
 
     Reads ``project.lock`` without taking it. A lock left behind by a process that has
-    exited does not count, nor one from another machine (the workbench warns about that one
-    when it opens the project).
+    exited does not count, nor one from another machine (``prepare_project`` refuses that
+    one unless forced).
     """
     from app.project.store import LOCK_NAME, pid_alive
 
@@ -145,15 +155,17 @@ def project_in_use(folder: Path) -> Optional[str]:
     )
 
 
-def prepare_project(path: Path | str) -> Path:
+def prepare_project(path: Path | str, *, force: bool = False) -> Path:
     """Make the project at ``path`` the one the workbench opens; returns its folder.
 
     The workbench opens the most recently used project at start, so this puts ``path`` at
-    the top of the recent list. ``LaunchError`` if there is no project there, or another
-    live Freyja process on this machine has it open (one instance per project).
+    the top of the recent list. ``LaunchError`` if there is no project there, another live
+    Freyja process on this machine has it open (one instance per project, even with
+    ``force``), or its ``project.lock`` names another computer and ``force`` is not set
+    (the workbench is then started with ``force_project`` so it takes the lock over).
     """
     from app.project import recent
-    from app.project.store import DB_NAME, normalise_path
+    from app.project.store import DB_NAME, locked_elsewhere, normalise_path
 
     folder = normalise_path(path).resolve()
     if not (folder / DB_NAME).is_file():
@@ -164,6 +176,11 @@ def prepare_project(path: Path | str) -> Path:
     in_use = project_in_use(folder)
     if in_use:
         raise LaunchError(in_use)
+    elsewhere = locked_elsewhere(folder)
+    if elsewhere is not None:
+        if not force:
+            raise LaunchError(f"{elsewhere} To open it anyway, start with --force.")
+        log.warning("%s Opening it anyway (--force).", elsewhere)
     recent.remember(folder)
     if recent.recent_projects()[:1] != [folder]:
         raise LaunchError(
@@ -290,18 +307,23 @@ def start_server(
     port: int = 0,
     host: str = HOST,
     ready_timeout: float = READY_TIMEOUT,
+    force_project: Optional[Path] = None,
 ) -> AppServer:
     """Serve ``app`` (a Panel app function; default the workbench, ``app.main.build_app``)
-    on ``host:port`` (0: a free port) from a background thread, once it answers."""
+    on ``host:port`` (0: a free port) from a background thread, once it answers.
+    ``force_project``: the workbench opens that project even if another computer has it
+    open (``--force``)."""
     import panel as pn
 
     from app.main import build_app  # also pins every JS/CSS resource to this server
     from app.theme import ASSETS_DIR
 
+    if app is None:
+        app = functools.partial(build_app, force_project=force_project)
     port = port or free_port(host)
     sessions = SessionTracker()
     thread = pn.serve(
-        sessions.wrap(app or build_app),
+        sessions.wrap(app),
         port=port,
         address=host,
         # The window loads http://127.0.0.1:<port>/; Bokeh would accept only localhost:<port>.
@@ -420,9 +442,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     prepare_process()
     _configure_logging()
     try:
+        folder = None
         if options.project is not None:
-            prepare_project(options.project)
-        server = start_server(port=options.port)
+            folder = prepare_project(options.project, force=options.force)
+        server = start_server(port=options.port, force_project=folder if options.force else None)
     except LaunchError as exc:
         log.error("%s", exc)
         return 2

@@ -200,6 +200,27 @@ class TestImportLegacyEdges(unittest.TestCase):
         report = import_legacy_db(legacy, self.tmp / "p")
         self.assertEqual((report.versions, report.warnings), ({}, []))
 
+    def test_the_legacy_file_is_left_untouched(self):
+        """Import reads a private copy: the user's old database keeps its bytes and mtime,
+        even when it lacks tables the current legacy schema has (the copy gains them)."""
+        folder = self.tmp / "old"
+        folder.mkdir()
+        legacy = folder / "workbench.db"
+        _legacy_db(legacy)
+        conn = sqlite3.connect(legacy)
+        conn.execute("DROP TABLE pricing_view_state")  # an older file, from before that table
+        conn.commit()
+        conn.close()
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
+        report = import_legacy_db(legacy, self.tmp / "p")
+        self.assertEqual(len(report.versions), 4)
+        after = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
+        self.assertEqual(after, before)  # same files (no -wal/-journal left), same bytes, mtime
+        conn = sqlite3.connect(f"file:{legacy}?mode=ro", uri=True)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        conn.close()
+        self.assertNotIn("pricing_view_state", tables)
+
     def test_cli(self):
         legacy = self.tmp / "wb.db"
         _legacy_db(legacy)

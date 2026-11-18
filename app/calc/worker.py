@@ -170,8 +170,6 @@ class Job:
         self.history: list[Progress] = []
         self.cancelled = False
         self.error: Optional[str] = None
-        self.started_at = time.perf_counter()
-        self.finished_at: Optional[float] = None
         self._chunks: list[Any] = []
         self._buffer: dict[int, ChunkResult] = {}
         self._ceded: dict[int, list[float]] = {}
@@ -232,8 +230,6 @@ class Job:
                 self._ceded.setdefault(lid, []).extend(values)
             n_done = sum(c.n_years for c in self._chunks)
             done = len(self._chunks) == self.spec.n_chunks
-            if done:
-                self.finished_at = time.perf_counter()
             self.latest = Progress(
                 self.channel, self.generation, self.spec.key, n_done, self.spec.n_years,
                 chunk.index, {lid: _stats(v) for lid, v in self._ceded.items()}, done,
@@ -375,6 +371,25 @@ class Worker:
             job = self._jobs.pop(channel, None)
         if job is not None:
             job.cancel()
+
+    def move(self, channel: str, new_channel: str) -> Optional[Job]:
+        """Hand ``channel``'s job to ``new_channel`` without cancelling it (e.g. a saved
+        version keeps the simulation of its inputs when the live inputs move on). The job
+        continues under a new generation of ``new_channel`` (whose previous job is
+        cancelled); ``channel`` gets a new generation too, so nothing more arrives there."""
+        with self._lock:
+            self._generations[channel] = self._generations.get(channel, 0) + 1
+            job = self._jobs.pop(channel, None)
+            if job is None:
+                return None
+            previous = self._jobs.get(new_channel)
+            if previous is not None:
+                previous.cancel()
+            generation = self._generations.get(new_channel, 0) + 1
+            self._generations[new_channel] = generation
+            job.channel, job.generation = new_channel, generation
+            self._jobs[new_channel] = job
+        return job
 
     def busy(self) -> bool:
         return any(not job.finished for job in self._jobs.values())

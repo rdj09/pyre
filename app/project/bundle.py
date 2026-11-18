@@ -1,7 +1,8 @@
 """Human-readable exports of a project (spec sections 3.1 and 3.4). Panel-free.
 
 * ``write_version_export(store, version_id)`` writes ``versions/NNNN-label/`` (manifest,
-  inputs, originals, effective edits, settings, results, notes) as pretty JSON.
+  inputs, originals, effective edits, settings, notes, results, results manifest and --
+  when given or already there -- the pricing reports).
 * ``export_project(store, out_dir)`` writes the whole project as plain files and
   ``import_project(out_dir, new_project)`` rebuilds an identical project from them: the same
   datasets (and sha256s), events, versions, results and notes, hence the same replay.
@@ -9,10 +10,19 @@
 Every folder is written to a temporary sibling and renamed into place, so a crash never
 leaves a half-written export. JSON files are UTF-8, ``indent=2``, ``sort_keys=True``;
 ``.jsonl`` files hold one compact JSON object per line.
+
+A version folder has two manifests. ``manifest.json`` covers what is fixed when the version
+is saved (inputs, originals, edits, settings, notes). ``results_manifest.json`` covers what
+may come later -- ``results.json`` and the reports -- with their sha256s, whether the
+results are ``final`` or still ``pending`` (a simulation running when the version was saved),
+and the ``inputs_sha256`` they belong to (equal to ``manifest.json``'s). When results arrive
+the whole folder is rewritten (temporary sibling + rename), so a reader never sees a mix;
+a file listed in neither manifest is not part of the version.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -40,7 +50,12 @@ from app.project.store import (
 from pyre import __about__
 
 VERSION_FORMAT = "freyja-version"
+RESULTS_FORMAT = "freyja-version-results"
 EXPORT_FORMAT = "freyja-project-export"
+MANIFEST = "manifest.json"
+RESULTS_JSON = "results.json"
+RESULTS_MANIFEST = "results_manifest.json"
+REPORT_FILES = ("report.html", "report.xlsx")  # written by app.report once results are final
 _INPUT_KEYS = {
     "claims": "claims",
     "exposures": "exposures",
@@ -107,8 +122,20 @@ def _jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(canonical_json(r) + "\n" for r in rows)
 
 
-def version_files(store: ProjectStore, version_id: int) -> dict[str, str]:
-    """``{file name: text}`` of one version's export folder."""
+def results_payload(store: ProjectStore, version_id: int) -> dict[str, Any]:
+    """``results.json``: every saved result, and ``{"status": "pending", "settings",
+    "inputs_hash"}`` for a model whose simulation had not finished."""
+    pending = store.pending_results().get(version_id, {})
+    return {
+        **store.version_results(version_id),
+        **{key: {"status": "pending", **row} for key, row in pending.items()},
+    }
+
+
+def version_files(
+    store: ProjectStore, version_id: int, reports: Optional[Mapping[str, bytes]] = None
+) -> dict[str, str | bytes]:
+    """``{file name: text (or bytes, for a report)}`` of one version's export folder."""
     info = store.version(version_id)
     state = store.version_state(version_id)
     meta = store.meta()
@@ -119,12 +146,11 @@ def version_files(store: ProjectStore, version_id: int) -> dict[str, str]:
         key: {"markdown": n.markdown, "edited_at": n.edited_at, "edited_by": n.edited_by}
         for key, n in sorted(store.notes(version_id).items())
     }
-    files = {
+    files: dict[str, str | bytes] = {
         "inputs.json": pretty_json(inputs),
         "original_inputs.json": pretty_json(originals),
         "edits.jsonl": _jsonl([e.to_dict() for e in state.active]),
         "settings.json": pretty_json(settings),
-        "results.json": pretty_json(store.version_results(version_id)),
         "notes.json": pretty_json(notes),
     }
     manifest = {
@@ -145,25 +171,51 @@ def version_files(store: ProjectStore, version_id: int) -> dict[str, str]:
             for entity, ds in sorted(state.datasets.items())
         },
         "active_edits": len(state.active),
-        "files_sha256": {name: sha256_text(text) for name, text in sorted(files.items())},
+        "files_sha256": {name: _sha256(data) for name, data in sorted(files.items())},
     }
-    files["manifest.json"] = pretty_json(manifest)
+    files[MANIFEST] = pretty_json(manifest)
+    late: dict[str, str | bytes] = {RESULTS_JSON: pretty_json(results_payload(store, version_id))}
+    late.update({name: data for name, data in (reports or {}).items() if name in REPORT_FILES})
+    pending = sorted(store.pending_results().get(version_id, {}))
+    files.update(late)
+    files[RESULTS_MANIFEST] = pretty_json({
+        "format": RESULTS_FORMAT,
+        "project_id": meta.get("project_id"),
+        "version_id": info.id,
+        "inputs_sha256": manifest["inputs_sha256"],
+        "status": "pending" if pending else "final",
+        "pending_models": pending,
+        "files_sha256": {name: _sha256(data) for name, data in sorted(late.items())},
+    })
     return files
 
 
-def write_dir_atomic(final: Path, files: Mapping[str, str], *, replace: bool = False) -> Path:
-    """Write ``files`` (relative path -> text) into a temp sibling, then rename to ``final``."""
+def _sha256(data: str | bytes) -> str:
+    return sha256_text(data) if isinstance(data, str) else hashlib.sha256(data).hexdigest()
+
+
+def write_dir_atomic(
+    final: Path, files: Mapping[str, str | bytes], *, replace: bool = False
+) -> Path:
+    """Write ``files`` (relative path -> text or bytes) into a temp sibling, then rename it
+    to ``final``."""
     final = Path(final)
     if final.exists() and not replace and any(final.iterdir()):
         raise ProjectError(f"{final} already exists and is not empty")
     final.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{final.name}.tmp-", dir=final.parent))
     try:
-        for rel, text in files.items():
+        for rel, data in files.items():
             target = tmp / rel
             target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(data, bytes):
+                with open(target, "wb") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                continue
             with open(target, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
+                fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
         if final.exists():
@@ -179,32 +231,74 @@ def write_dir_atomic(final: Path, files: Mapping[str, str], *, replace: bool = F
     return final
 
 
-def write_version_export(store: ProjectStore, version_id: int) -> Path:
-    """(Re)write ``versions/NNNN-label/`` and record it as the version's ``export_dir``."""
+def write_version_export(
+    store: ProjectStore, version_id: int, *, reports: Optional[Mapping[str, bytes]] = None
+) -> Path:
+    """(Re)write ``versions/NNNN-label/`` and record it as the version's ``export_dir``.
+
+    ``reports`` (``{"report.html": bytes, "report.xlsx": bytes}``) go into the folder and
+    its results manifest; without them the reports already in the folder are kept if they
+    still verify against its results manifest (e.g. on Mark final)."""
     info = store.version(version_id)
     name = version_dir_name(info)
-    target = write_dir_atomic(store.versions_dir / name, version_files(store, version_id),
-                              replace=True)
+    folder = store.versions_dir / name
+    if reports is None:
+        reports = _kept_reports(folder, version_id)
+    target = write_dir_atomic(folder, version_files(store, version_id, reports), replace=True)
     store.set_export_dir(version_id, f"{VERSIONS_DIR}/{name}")
     return target
 
 
-def _read_manifest(folder: Path, kind: str) -> dict[str, Any]:
+def _kept_reports(folder: Path, version_id: int) -> dict[str, bytes]:
+    """The reports of an existing version folder that its results manifest vouches for."""
     try:
-        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        listing = _read_manifest(folder, RESULTS_FORMAT, RESULTS_MANIFEST)
+        if listing.get("version_id") != version_id:
+            return {}
+        return {name: data for name, data in _verified_files(folder, listing, (),
+                                                             binary=True).items()
+                if name in REPORT_FILES}
+    except ProjectError:
+        return {}
+
+
+def pending_folders(store: ProjectStore) -> list[int]:
+    """Versions whose folder still says its results are pending although the database
+    holds them all (the folder could not be rewritten when they arrived)."""
+    waiting = store.pending_results()
+    out = []
+    for info in store.list_versions():
+        if info.id in waiting or not info.export_dir:
+            continue
+        try:
+            listing = _read_manifest(store.path / info.export_dir, RESULTS_FORMAT,
+                                     RESULTS_MANIFEST)
+        except ProjectError:
+            continue
+        if listing.get("status") == "pending":
+            out.append(info.id)
+    return sorted(out)
+
+
+def _read_manifest(folder: Path, kind: str, filename: str = MANIFEST) -> dict[str, Any]:
+    try:
+        manifest = json.loads((folder / filename).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise ProjectError(f"{folder} has no readable manifest.json ({exc})") from exc
+        raise ProjectError(f"{folder} has no readable {filename} ({exc})") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != kind:
-        raise ProjectError(f"{folder} is not a Freyja {kind.split('-', 1)[1]} export")
+        raise ProjectError(f"{folder}/{filename} is not a Freyja {kind.split('-', 1)[1]} "
+                           "manifest")
     if not isinstance(manifest.get("files_sha256"), dict):
-        raise ProjectError(f"{folder}/manifest.json lists no files")
+        raise ProjectError(f"{folder}/{filename} lists no files")
     return manifest
 
 
 def _verified_files(
-    folder: Path, manifest: Mapping[str, Any], required: tuple[str, ...]
-) -> dict[str, str]:
-    """``{name: text}`` of every file ``manifest`` lists, each checked against its sha256.
+    folder: Path, manifest: Mapping[str, Any], required: tuple[str, ...], *,
+    binary: bool = False, manifest_name: str = MANIFEST,
+) -> dict[str, Any]:
+    """``{name: text}`` (``binary``: bytes) of every file ``manifest`` lists, each checked
+    against its sha256.
 
     A name must be a plain relative path inside ``folder`` (no ``..``, no absolute or drive
     path), and every ``required`` file must be listed: a file read without a check could be
@@ -212,19 +306,21 @@ def _verified_files(
     listed: Mapping[str, Any] = manifest["files_sha256"]
     missing = [name for name in required if name not in listed]
     if missing:
-        raise ProjectError(f"{folder}/manifest.json does not list {', '.join(missing)}")
+        raise ProjectError(f"{folder}/{manifest_name} does not list {', '.join(missing)}")
     root = folder.resolve()
-    files: dict[str, str] = {}
+    files: dict[str, Any] = {}
     for name, digest in listed.items():
         if not _safe_name(root, name):
-            raise ProjectError(f"{folder}/manifest.json lists an unsafe file name {name!r}")
+            raise ProjectError(f"{folder}/{manifest_name} lists an unsafe file name {name!r}")
         try:
-            text = (folder / name).read_text(encoding="utf-8")
+            data: Any = (folder / name).read_bytes()
+            if not binary:
+                data = data.decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ProjectError(f"{folder / name} cannot be read ({exc})") from exc
-        if sha256_text(text) != digest:
-            raise ProjectError(f"{folder / name} does not match its sha256 in manifest.json")
-        files[name] = text
+        if _sha256(data) != digest:
+            raise ProjectError(f"{folder / name} does not match its sha256 in {manifest_name}")
+        files[name] = data
     return files
 
 
@@ -239,18 +335,35 @@ def _safe_name(root: Path, name: Any) -> bool:
 
 
 VERSION_FILES = ("inputs.json", "original_inputs.json", "edits.jsonl", "settings.json",
-                 "results.json", "notes.json")
+                 "notes.json")
 EXPORT_FILES = ("meta.json", "events.jsonl", "versions.json", "version_results.jsonl",
                 "notes.jsonl")
 
 
 def read_version_export(folder: Path) -> dict[str, Any]:
-    """Load a version folder back (``inputs``, ``original_inputs``, ``edits``, ...),
-    checking every file against the manifest's sha256."""
+    """Load a version folder back (``inputs``, ``original_inputs``, ``edits``, ``settings``,
+    ``notes``, ``results``, ``results_manifest``, ``reports``), checking every file against
+    its manifest's sha256, and that the results manifest belongs to this version and its
+    inputs. (A folder written before results manifests existed lists ``results.json`` in
+    ``manifest.json``.)"""
     folder = Path(folder)
     manifest = _read_manifest(folder, VERSION_FORMAT)
-    out: dict[str, Any] = {"manifest": manifest}
-    for name, text in _verified_files(folder, manifest, VERSION_FILES).items():
+    out: dict[str, Any] = {"manifest": manifest, "reports": {}}
+    texts = _verified_files(folder, manifest, VERSION_FILES)
+    if RESULTS_JSON not in texts:
+        listing = _read_manifest(folder, RESULTS_FORMAT, RESULTS_MANIFEST)
+        same = (listing.get("version_id") == manifest.get("version", {}).get("id")
+                and listing.get("project_id") == manifest.get("project_id")
+                and listing.get("inputs_sha256") == manifest.get("inputs_sha256"))
+        if not same:
+            raise ProjectError(f"{folder}/{RESULTS_MANIFEST} belongs to other inputs or "
+                               "another version")
+        late = _verified_files(folder, listing, (RESULTS_JSON,), binary=True,
+                               manifest_name=RESULTS_MANIFEST)
+        texts[RESULTS_JSON] = late.pop(RESULTS_JSON).decode("utf-8")
+        out["results_manifest"] = listing
+        out["reports"] = {name: data for name, data in late.items() if name in REPORT_FILES}
+    for name, text in texts.items():
         stem = name.rsplit(".", 1)[0]
         if name.endswith(".jsonl"):
             out[stem] = [json.loads(line) for line in text.splitlines() if line.strip()]
@@ -279,9 +392,10 @@ def export_files(store: ProjectStore) -> dict[str, str]:
     files["versions.json"] = pretty_json([v.to_dict() for v in versions])
     files["version_results.jsonl"] = _jsonl(store.all_version_results())
     files["notes.jsonl"] = _jsonl(store.all_notes())
-    for info in versions:
-        for name, text in version_files(store, info.id).items():
-            files[f"{VERSIONS_DIR}/{version_dir_name(info)}/{name}"] = text
+    for info in versions:  # rebuilt from the rows on import; the reports are not exported
+        for name, data in version_files(store, info.id).items():
+            if isinstance(data, str):
+                files[f"{VERSIONS_DIR}/{version_dir_name(info)}/{name}"] = data
     meta = store.meta()
     manifest = {
         "format": EXPORT_FORMAT,
@@ -302,11 +416,15 @@ def export_files(store: ProjectStore) -> dict[str, str]:
     return files
 
 
-def export_project(store: ProjectStore | Path | str, out_dir: Path | str) -> Path:
-    """Write the whole project to ``out_dir`` (which must not exist or be empty)."""
+def export_project(
+    store: ProjectStore | Path | str, out_dir: Path | str, *, force: bool = False
+) -> Path:
+    """Write the whole project to ``out_dir`` (which must not exist or be empty).
+
+    ``force`` opens a project path even if another computer has it open."""
     if isinstance(store, ProjectStore):
         return write_dir_atomic(Path(out_dir), export_files(store))
-    with ProjectStore.open(store) as opened:
+    with ProjectStore.open(store, force=force) as opened:
         return write_dir_atomic(Path(out_dir), export_files(opened))
 
 

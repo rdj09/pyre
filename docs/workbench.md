@@ -35,6 +35,7 @@ pip install -e ".[panel,excel,curve-fitting,desktop]"   # desktop = pywebview
 python -m desktop                       # window titled "Freyja Pricing Workbench"
 python -m desktop --project "~/Documents/Freyja Projects/Acme XoL 2027.freyja"
 python -m desktop --browser --port 8765 # default browser instead, on a fixed port
+python -m desktop --project PATH --force  # open it even though another computer has it open
 ```
 
 - **Window, or browser.** `desktop/launcher.py` starts the Panel server on a background
@@ -44,7 +45,9 @@ python -m desktop --browser --port 8765 # default browser instead, on a fixed po
   stops once its last tab has been closed for about half a minute, or on Ctrl+C.
 - **Projects.** `--project PATH` opens that project (it becomes the most recently used
   one, which the workbench opens at start). It is refused if another Freyja window on
-  this computer has the project open (its `project.lock` names a live process). Closing
+  this computer has the project open (its `project.lock` names a live process), and also
+  if the lock names another computer (see [opening a project open
+  elsewhere](#a-project-open-on-another-computer)) unless you add `--force`. Closing
   the window stops the server, which ends the session, closes the project and removes
   `project.lock`, and then stops the background simulation process.
 - **Offline.** Every script, stylesheet and font the page loads — BokehJS, Panel,
@@ -188,11 +191,27 @@ documented in [Project file format](project_format.md). With a project open:
   edit. Both are new changes, so Undo brings the edits back. Nothing is ever deleted.
 - **Save Version** checkpoints the current state with its results and notes and writes a
   readable folder `versions/NNNN-label/` (inputs, originals, edits, settings, results,
-  notes, manifest with sha256s). **Load** restores a version as a new change.
+  notes, reports, manifests with sha256s) — at once, even while the simulation runs (its
+  results follow). **Load** restores a version as a new change.
 - While no layer has been edited (and no version saved or restored) adding or removing a
   layer is still *setup* and changes the layers original, as without a project.
 - `python -m app.project export <project> <folder>` writes the whole project as plain
   JSON files and `python -m app.project import <folder> <new project>` rebuilds it exactly.
+
+### A project open on another computer
+
+While a project is open its folder holds `project.lock` (process, computer, user and when it
+was opened). If the lock names **another computer** — the project sits on a shared drive and
+a colleague has it open, or that computer crashed — Freyja cannot check whether the other
+copy is still running, so it does not open the project: the project bar says who has it
+open, on which computer and since when, e.g. *"Acme.freyja is open on laptop-7 (by carol,
+since 2026-11-17 08:05 UTC) …"*. Close it there first, or click **Open anyway** to take the
+lock over (the workbench then warns that changes from two computers at once can conflict).
+The same choice is `force=True` in `ProjectStore.open` / `ProjectSession.open`, `--force`
+on `python -m app.project info|export` and on `python -m desktop --project PATH`. A lock of
+this computer works as before: a project open in another live Freyja window warns (and the
+desktop launcher refuses a second window), and the lock of a process that has exited is
+taken over silently.
 
 **Compare** diffs two versions of the open project. Without a project the workbench works
 as before: edits live in memory and versions go to the legacy `data/workbench.db` (the
@@ -226,20 +245,49 @@ result that depends on it is recalculated (R5), and nothing else.
 - **As original vs current** prices the original datasets (claims, exposures,
   contract, layers as loaded) with the current assumptions next to the current data,
   metric by metric: the impact of your edits.
-- **Save Version** and **Export** first let a running simulation finish, so saved
-  inputs and saved results always agree.
+- **Save Version** and **Export** never wait for a running simulation (see
+  [Saving and exporting while the simulation runs](#saving-and-exporting-while-the-simulation-runs)).
 - With a project open, the distribution fits and simulated ground-up losses are also
   kept in its `cache/calc/` folder (JSON and Parquet), so reopening a project does not
   redo them. The folder is safe to delete.
 - In the browser the Diagnostics and Rating models tabs are redrawn when you next open
   them, so an edit only pays for what is on screen.
 
+## Saving and exporting while the simulation runs
+
+Nothing waits for the simulation — not even saving or exporting.
+
+- **Save Version** saves at once: the version (its place in the change history, inputs,
+  originals, edits, settings and notes) and every result that is already final. A model
+  still being simulated (the aggregate / simulation pricing) is saved as *pending*; the
+  results tab says *"Version #3: Aggregate / simulation results follow when the simulation
+  of its inputs finishes · 4,000 / 10,000"*. Keep working: when the simulation of **that
+  version's inputs** finishes, its results, `results.json` and the reports are added to the
+  version and its folder. Edits made after saving do not touch them — the running
+  simulation is handed over to the saved version (not restarted), and the live pricing
+  simulates the edited inputs separately. A copy made in the meantime gets the same results.
+  If Freyja is closed first, the version stays pending and is completed the next time the
+  project is opened (from the cached fits and simulations where possible). Without a
+  project, a version saved to the legacy database gets its simulation results the same
+  way while the workbench stays open.
+- **Export report (HTML / Excel)** downloads at once when the simulation is final. While it
+  runs, the buttons read *"Report (HTML) ready when the simulation finishes · 4,000 /
+  10,000"* and become downloadable by themselves when it is done. **Export now
+  (provisional): HTML / Excel** downloads the report of the years simulated so far:
+  marked *provisional* in the title, a banner, the simulation section headings and the
+  workbook's Summary — its simulated figures are exactly those of a simulation of that many
+  years, and change once the rest is in. The final report is identical to a report from a
+  synchronous (one-shot) calculation of the same inputs.
+- **Export to Excel** (the results tables) exports what is on screen at once; a model still
+  simulating is marked *updating* in its ModelHeadlines sheet.
+
 ## Pricing report
 
 **Export report (HTML)** and **Export report (Excel)** on the Run pricing tab download the
-pricing report of the current results (`app/report.py`; any simulation still running
-finishes first). With a project open, **Save Version** also writes `report.html` and
-`report.xlsx` into the version's folder `versions/NNNN-label/`.
+pricing report of the current results (`app/report.py`; see above while a simulation is
+still running). With a project open, **Save Version** also writes `report.html` and
+`report.xlsx` into the version's folder `versions/NNNN-label/` once every result of the
+version is final.
 
 The HTML report is one self-contained page that loads nothing from anywhere — it opens the
 same offline, in any browser, years later: the CSS is inline, the Montserrat fonts and the

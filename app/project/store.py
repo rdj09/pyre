@@ -44,6 +44,9 @@ VERSIONS_DIR = "versions"
 CACHE_DIR = "cache"
 
 _APPEND_ONLY = ("datasets", "edit_events", "notes")
+# ``version_results.outputs_json`` of a model whose result was still being simulated when the
+# version was saved; replaced by the result (same ``inputs_hash``) once it is final.
+PENDING_OUTPUTS: dict[str, Any] = {"pending": True}
 _KIND_LIST = ", ".join(f"'{k}'" for k in sorted(ev.KINDS))
 _ENTITY_LIST = ", ".join(f"'{k}'" for k in ev.EVENT_ENTITIES)
 
@@ -139,6 +142,34 @@ class ProjectError(Exception):
     """A project folder that cannot be created/opened, or a store operation that failed."""
 
 
+class ProjectLockedElsewhere(ProjectError):  # noqa: N818 - reads as a state
+    """``project.lock`` says another computer has the project open.
+
+    Freyja cannot tell whether a process on another computer is still running, so such a
+    lock is never taken over silently: open with ``force=True`` to take it over."""
+
+    def __init__(self, folder: Path, host: str, user: str, opened_at: str):
+        self.folder, self.host, self.user, self.opened_at = folder, host, user, opened_at
+        super().__init__(
+            f"{folder.name} is open on {host} (by {user}, since {_when(opened_at)}): its "
+            f"{LOCK_NAME} says so, and Freyja cannot check another computer. Changes from two "
+            "computers at once can conflict. Close it there first, or open it anyway if you "
+            "are sure it is not in use there."
+        )
+
+
+def _when(stamp: str) -> str:
+    """An ISO time stamp as e.g. ``2026-11-18 09:30 UTC`` (as given if it is not one)."""
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return stamp or "an unknown time"
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+        return moment.strftime("%Y-%m-%d %H:%M UTC")
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -205,23 +236,30 @@ project.db
                        The current data = the active originals + the active edits.
       versions         saved versions: a label and the last event they include
                        (event_cursor).
-      version_results  the model results saved with each version.
+      version_results  the model results saved with each version (outputs_json
+                       {"pending": true}: still being simulated when the version was
+                       saved; filled in once the simulation of those inputs finishes).
       notes            every revision of the pricing notes (version_id empty = working
                        notes). Never changed or deleted.
 project.lock
-    Present while the project is open (who has it open, process id and computer).
-    Safe to delete if Freyja is not running.
+    Present while the project is open (who has it open, process id and computer, since
+    when). Freyja will not open a project whose lock names another computer unless you
+    choose "Open anyway". Safe to delete if Freyja is not running anywhere.
 versions/
     One folder per saved version, e.g. versions/0003-final-renewal/, with pretty JSON:
       manifest.json         what the version is, pyre/schema versions, model seeds and the
-                            sha256 of every input and file.
+                            sha256 of every input and of the files fixed when it was saved.
       inputs.json           the inputs the version prices (claims, exposures, contract,
                             layers).
       original_inputs.json  the untouched originals those inputs were edited from.
       edits.jsonl           the edits in effect, one JSON object per line.
       settings.json         the model assumptions.
-      results.json          the saved model results.
       notes.json            the latest note per section.
+      results.json          the saved model results (a model still being simulated when
+                            the version was saved is marked "pending" until it finishes).
+      report.html, report.xlsx  the pricing report, once every result is final.
+      results_manifest.json the sha256 of results.json and the reports, whether the
+                            results are final or pending, and the inputs they belong to.
 cache/
     Derived calculation results. Safe to delete at any time; Freyja rebuilds it.
 
@@ -364,7 +402,13 @@ class ProjectStore:
         return cls._finish_open(folder, conn)
 
     @classmethod
-    def open(cls, path: Path | str) -> ProjectStore:
+    def open(cls, path: Path | str, *, force: bool = False) -> ProjectStore:
+        """Open a project folder.
+
+        ``ProjectLockedElsewhere`` (before anything is written) if its ``project.lock``
+        names another computer; ``force=True`` opens it anyway, takes the lock over and
+        sets ``lock_warning``. A lock of this computer is handled as before: a live owner
+        keeps it (with a warning), a dead one's is taken over silently."""
         folder = Path(path).expanduser()
         if not (folder / DB_NAME).exists():
             alt = normalise_path(folder)
@@ -372,6 +416,9 @@ class ProjectStore:
                 folder = alt
             else:
                 raise ProjectError(f"{folder} is not a Freyja project (no {DB_NAME})")
+        elsewhere = locked_elsewhere(folder)
+        if elsewhere is not None and not force:
+            raise elsewhere
         conn = cls._connect(folder / DB_NAME)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
@@ -390,7 +437,7 @@ class ProjectStore:
             raise ProjectError(f"{folder}: cannot open {DB_NAME} for writing ({exc})") from exc
         (folder / VERSIONS_DIR).mkdir(exist_ok=True)
         (folder / CACHE_DIR).mkdir(exist_ok=True)
-        return cls._finish_open(folder, conn)
+        return cls._finish_open(folder, conn, force=force)
 
     @staticmethod
     def _connect(db: Path) -> sqlite3.Connection:
@@ -401,8 +448,14 @@ class ProjectStore:
         return conn
 
     @classmethod
-    def _finish_open(cls, folder: Path, conn: sqlite3.Connection) -> ProjectStore:
-        warning = _take_lock(folder)
+    def _finish_open(
+        cls, folder: Path, conn: sqlite3.Connection, *, force: bool = False
+    ) -> ProjectStore:
+        try:
+            warning = _take_lock(folder, force=force)
+        except ProjectError:
+            conn.close()
+            raise
         store = cls(folder.resolve(), conn, warning)
         with _OPEN_LOCK:
             key = str(store.path)
@@ -508,10 +561,6 @@ class ProjectStore:
             self._conn.execute("COMMIT")
         self._refresh()
         return result
-
-    def next_dataset_id(self) -> int:
-        self._refresh()
-        return max(self._datasets, default=0) + 1
 
     def find_dataset(self, entity: str, sha256: str) -> Optional[Dataset]:
         self._refresh()
@@ -722,6 +771,7 @@ class ProjectStore:
         parent_id: Optional[int] = None,
         is_final: bool = False,
         results: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        pending: Optional[Mapping[str, Mapping[str, Any]]] = None,
         notes: Sequence[NoteRecord] = (),
         created_at: Optional[str] = None,
         created_by: Optional[str] = None,
@@ -729,8 +779,10 @@ class ProjectStore:
         version_id: Optional[int] = None,
     ) -> int:
         """Insert a version row (cursor defaults to the last event), its results
-        (``{model_key: {settings, outputs, inputs_hash?, ran_at?, pyre_version?}}``) and
-        its notes, in one transaction. Returns the version id. No export folder is written
+        (``{model_key: {settings, outputs, inputs_hash?, ran_at?, pyre_version?}}``), a
+        pending row per model still being simulated (``pending``: ``{model_key: {settings,
+        inputs_hash}}``, see ``attach_results``) and its notes, in one transaction. Returns
+        the version id. No export folder is written
         (``app.project.bundle.write_version_export`` does that)."""
 
         def run(conn: sqlite3.Connection) -> int:
@@ -749,6 +801,9 @@ class ProjectStore:
             assert cur.lastrowid is not None
             vid = cur.lastrowid
             self._insert_results(conn, vid, results or {})
+            self._insert_results(conn, vid, {
+                key: {**row, "outputs": PENDING_OUTPUTS} for key, row in (pending or {}).items()
+            })
             self._insert_notes(conn, vid, notes)
             return vid
 
@@ -782,13 +837,16 @@ class ProjectStore:
         return seqs
 
     def copy_version(self, version_id: int, label: str) -> int:
-        """A new version with the same cursor, results and notes; ``parent_id`` = source."""
+        """A new version with the same cursor, results (pending ones stay pending: they are
+        attached to every version waiting for the same inputs) and notes; ``parent_id`` =
+        source."""
         source = self.version(version_id)
         return self.save_version(
             label,
             event_cursor=source.event_cursor,
             parent_id=version_id,
             results=self.version_results(version_id),
+            pending=self.pending_results().get(version_id, {}),
             notes=list(self.notes(version_id).values()),
         )
 
@@ -808,11 +866,14 @@ class ProjectStore:
         )
 
     def version_results(self, version_id: int) -> dict[str, dict[str, Any]]:
+        """The version's final results (``{model_key: {settings, outputs, inputs_hash,
+        ran_at, pyre_version}}``); pending ones are in ``pending_results``."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT model_key, settings_json, outputs_json, inputs_hash, ran_at, "
-                "pyre_version FROM version_results WHERE version_id = ? ORDER BY model_key",
-                (version_id,),
+                "pyre_version FROM version_results WHERE version_id = ? AND outputs_json != ? "
+                "ORDER BY model_key",
+                (version_id, canonical_json(PENDING_OUTPUTS)),
             ).fetchall()
         return {
             r[0]: {
@@ -824,6 +885,41 @@ class ProjectStore:
             }
             for r in rows
         }
+
+    def pending_results(self) -> dict[int, dict[str, dict[str, Any]]]:
+        """``{version_id: {model_key: {settings, inputs_hash}}}``: results still being
+        simulated when their version was saved."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version_id, model_key, settings_json, inputs_hash FROM version_results "
+                "WHERE outputs_json = ? ORDER BY version_id, model_key",
+                (canonical_json(PENDING_OUTPUTS),),
+            ).fetchall()
+        out: dict[int, dict[str, dict[str, Any]]] = {}
+        for vid, key, settings, inputs_hash in rows:
+            out.setdefault(vid, {})[key] = {"settings": json.loads(settings),
+                                            "inputs_hash": inputs_hash}
+        return out
+
+    def attach_results(
+        self, version_id: int, model_key: str, run: Mapping[str, Any], inputs_hash: str
+    ) -> bool:
+        """Replace a pending result by ``run`` (``{outputs, ran_at?, pyre_version?}``) --
+        only if it is still pending and was saved for ``inputs_hash`` (results always belong
+        to exactly the inputs they were simulated for). True when it was attached."""
+        pending = canonical_json(PENDING_OUTPUTS)
+
+        def attach(conn: sqlite3.Connection) -> bool:
+            cur = conn.execute(
+                "UPDATE version_results SET outputs_json = ?, ran_at = ?, pyre_version = ? "
+                "WHERE version_id = ? AND model_key = ? AND outputs_json = ? AND inputs_hash = ?",
+                (canonical_json(run.get("outputs", {})), run.get("ran_at") or now(),
+                 run.get("pyre_version") or __about__.__version__, version_id, model_key,
+                 pending, inputs_hash),
+            )
+            return cur.rowcount == 1
+
+        return self._write(attach)
 
     def version_state(self, version_id: int) -> ReplayState:
         return self.replay(upto=self.version(version_id).event_cursor)
@@ -908,28 +1004,60 @@ def _split_sql(script: str) -> list[str]:
     return statements
 
 
-def _take_lock(folder: Path) -> Optional[str]:
-    """Write ``project.lock``; return a warning if someone else appears to have it open."""
+def read_lock(folder: Path) -> dict[str, Any]:
+    """The ``project.lock`` of ``folder`` (``{}`` if there is none or it cannot be read)."""
+    try:
+        info = json.loads((folder / LOCK_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def locked_elsewhere(folder: Path) -> Optional[ProjectLockedElsewhere]:
+    """The refusal to raise when ``folder``'s lock names another computer, else ``None``.
+
+    A project open in this process is not locked elsewhere (its lock is this process's)."""
+    with _OPEN_LOCK:
+        if _OPEN_HERE.get(str(folder.resolve()), 0) > 0:
+            return None
+    info = read_lock(folder)
+    host = str(info.get("host") or "")
+    if not host or host == socket.gethostname():
+        return None
+    return ProjectLockedElsewhere(
+        folder, host, str(info.get("user") or "someone"), str(info.get("opened_at") or "")
+    )
+
+
+def _take_lock(folder: Path, *, force: bool = False) -> Optional[str]:
+    """Write ``project.lock``; return a warning if someone else appears to have it open.
+
+    ``ProjectLockedElsewhere`` if the lock names another computer (unless ``force``: then
+    the lock is taken over, with a warning)."""
     lock = folder / LOCK_NAME
     host = socket.gethostname()
     warning = None
     live_owner = False  # another running process on this machine holds the lock
     with _OPEN_LOCK:
         open_here = _OPEN_HERE.get(str(folder.resolve()), 0) > 0
+    elsewhere = None if open_here else locked_elsewhere(folder)
     if open_here:
         warning = f"{folder.name} is already open in this Freyja session."
+    elif elsewhere is not None:
+        if not force:
+            raise elsewhere
+        warning = (
+            f"Opened {folder.name} anyway although it is open on {elsewhere.host} (by "
+            f"{elsewhere.user}, since {_when(elsewhere.opened_at)}); changes from two "
+            "computers at once can conflict."
+        )
     elif lock.exists():
+        info = read_lock(folder)
         try:
-            info = json.loads(lock.read_text(encoding="utf-8"))
-            pid, other_host = int(info.get("pid", 0)), str(info.get("host", ""))
-        except (ValueError, OSError):
-            info, pid, other_host = {}, 0, ""
-        if other_host and other_host != host:
-            warning = (
-                f"{folder.name} may be open on {other_host} (by {info.get('user', '?')}); "
-                "changes from two places at once can conflict."
-            )
-        elif pid and pid != os.getpid() and pid_alive(pid):
+            pid = int(info.get("pid", 0))
+        except (TypeError, ValueError):
+            pid = 0
+        if pid and pid != os.getpid() and pid_alive(pid):
             live_owner = True
             warning = (
                 f"{folder.name} is already open in another Freyja window (process {pid}); "

@@ -71,6 +71,12 @@ class TestParseArgs(unittest.TestCase):
     def test_all_options(self):
         options = launcher.parse_args(["--project", "Acme.freyja", "--browser", "--port", "8123"])
         self.assertEqual(options, launcher.Options(Path("Acme.freyja"), True, 8123))
+        forced = launcher.parse_args(["--project", "Acme.freyja", "--force"])
+        self.assertEqual(forced, launcher.Options(Path("Acme.freyja"), False, 0, force=True))
+
+    def test_force_needs_a_project(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            launcher.parse_args(["--force"])
 
     def test_bad_port(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -232,6 +238,42 @@ class TestProjectGuard(unittest.TestCase):
         self.assertEqual(recent.recent_projects(), [])
         # the other process's lock is left alone
         self.assertEqual(json.loads((self.folder / LOCK_NAME).read_text())["pid"], os.getppid())
+
+    def test_another_computers_lock_needs_force(self):
+        foreign = {"pid": 1, "host": "laptop-7", "user": "carol",
+                   "opened_at": "2026-11-17T08:05:00+00:00"}
+        self._lock(**foreign)
+        with self.assertRaises(launcher.LaunchError) as refused:
+            launcher.prepare_project(self.folder)
+        for text in ("laptop-7", "carol", "2026-11-17 08:05 UTC", "--force"):
+            self.assertIn(text, str(refused.exception))
+        self.assertEqual(recent.recent_projects(), [])
+        self.assertEqual(json.loads((self.folder / LOCK_NAME).read_text()), foreign)
+        with self.assertLogs("freyja.desktop", level="WARNING"):
+            self.assertEqual(launcher.prepare_project(self.folder, force=True), self.folder)
+        self.assertEqual(recent.recent_projects(), [self.folder])
+
+    def test_force_never_overrides_another_window_on_this_computer(self):
+        self._lock(pid=os.getppid(), host=socket.gethostname(), user="someone")
+        with self.assertRaisesRegex(launcher.LaunchError, "already open in another Freyja"):
+            launcher.prepare_project(self.folder, force=True)
+
+    def test_main_passes_force_to_the_workbench(self):
+        self._lock(pid=1, host="laptop-7", user="carol")
+        server = mock.Mock(url="http://127.0.0.1:1/")
+        with mock.patch.object(launcher, "start_server", return_value=server) as start, \
+                mock.patch.object(launcher, "choose_backend", return_value=launcher.BROWSER), \
+                mock.patch.object(launcher, "open_browser"), \
+                mock.patch.object(launcher, "wait_until_closed"), \
+                mock.patch.object(launcher, "prepare_process"), \
+                mock.patch.object(launcher, "_configure_logging"), \
+                self.assertLogs("freyja.desktop", level="WARNING"):
+            self.assertEqual(launcher.main(["--project", str(self.folder), "--force"]), 0)
+            start.assert_called_once_with(port=0, force_project=self.folder)
+            start.reset_mock()
+            with self.assertLogs("freyja.desktop", level="ERROR"):
+                self.assertEqual(launcher.main(["--project", str(self.folder)]), 2)
+            start.assert_not_called()
 
     def test_stale_foreign_or_broken_locks_do_not_count(self):
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

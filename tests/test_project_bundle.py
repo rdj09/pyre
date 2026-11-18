@@ -11,7 +11,7 @@ from unittest import mock
 from app.project.__main__ import main
 from app.project.bundle import export_project, import_project, replay_summary, slugify
 from app.project.session import ProjectSession
-from app.project.store import ProjectError, ProjectStore
+from app.project.store import LOCK_NAME, ProjectError, ProjectStore
 from app.service import build_contract_metadata, build_layer, parse_claims_csv, parse_exposures_csv
 
 DEMO = Path(__file__).resolve().parent.parent / "examples" / "panel_demo"
@@ -213,6 +213,23 @@ class TestCli(unittest.TestCase):
         with ProjectStore.open(self.tmp / "back.freyja") as store, \
                 ProjectStore.open(self.tmp / "cli.freyja") as orig:
             self.assertEqual(replay_summary(store.replay()), replay_summary(orig.replay()))
+
+    def test_a_project_open_on_another_computer_needs_force(self):
+        project = self.tmp / "cli.freyja"
+        (project / LOCK_NAME).write_text(json.dumps(
+            {"pid": 1, "host": "elsewhere", "user": "bob", "opened_at": "2026-11-17T08:05:00Z"}))
+        code, _, err = self._run("info", str(project))
+        self.assertEqual(code, 1)
+        for text in ("elsewhere", "bob", "2026-11-17 08:05 UTC", "--force"):
+            self.assertIn(text, err)
+        code, _, err = self._run("export", str(project), str(self.tmp / "out"))
+        self.assertEqual(code, 1)
+        self.assertFalse((self.tmp / "out").exists())
+        code, out, _ = self._run("info", str(project), "--force")
+        self.assertEqual(code, 0)
+        self.assertIn("anyway", out)  # the forced open's warning
+        code, _, _ = self._run("export", str(project), str(self.tmp / "out"))
+        self.assertEqual(code, 0)  # the forced open took the lock over and released it
 
     def test_errors_exit_non_zero(self):
         code, _, err = self._run("info", str(self.tmp / "missing"))

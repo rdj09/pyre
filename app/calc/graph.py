@@ -387,10 +387,6 @@ class Graph:
         except GraphError:  # an input upstream has not been set yet
             return None
 
-    def has_value(self, name: str) -> bool:
-        """True once input ``name`` has been set."""
-        return name in self._input_keys
-
     def input_value(self, name: str) -> Any:
         return self._input_values.get(name, MISSING)
 

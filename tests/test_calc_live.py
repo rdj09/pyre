@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app.calc.live import LiveCalc
 from app.calc.worker import Worker
@@ -110,6 +111,22 @@ class TestInline(unittest.TestCase):
         total = frame.loc["total_ceded_incurred"]
         self.assertNotEqual(total["change"], 0)
         self.assertAlmostEqual(total["current"] - total["as_original"], total["change"])
+
+    def test_has_edits_before_any_input_is_false_and_quiet(self):
+        calc = LiveCalc()  # never refreshed: no input has been set
+        with self.assertNoLogs("app.calc.live", level="ERROR"):
+            self.assertFalse(calc.has_edits())
+
+    def test_has_edits_logs_an_unexpected_failure(self):
+        state = _state()
+        state.recalculate()
+        graph = type(state.calc.current.graph)
+        with mock.patch.object(graph, "key", side_effect=RuntimeError("boom")), \
+                self.assertLogs("app.calc.live", level="ERROR") as logs:
+            self.assertFalse(state.calc.has_edits())
+        (record,) = logs.records
+        self.assertIn("could not compare", record.getMessage())
+        self.assertIsInstance(record.exc_info[1], RuntimeError)
 
     def test_report_is_json_with_provenance(self):
         state = _state()

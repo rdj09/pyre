@@ -1,7 +1,9 @@
 """Workbench pages with a project open: every accepted change is committed to project.db
 before the UI state changes; project bar (picker, Undo/Redo), Changes tab, versions."""
 
+import json
 import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +27,7 @@ from app.pages.results import build_results_page
 from app.persistence import save_project_version
 from app.project import recent
 from app.project.session import ProjectSession
-from app.project.store import ProjectError, ProjectStore
+from app.project.store import LOCK_NAME, ProjectError, ProjectStore
 from app.service import PricingResults, build_layer, parse_claims_csv
 from app.state import WorkbenchState
 from tests.tabulator_edit import browser_edit
@@ -282,6 +284,52 @@ class TestProjectPicker(unittest.TestCase):
         _find(self.bar.view, "Button", "Open project").clicks += 1
         self.assertIn("already open", self._alert().object)
         self.assertEqual(self._alert().alert_type, "warning")
+
+    def _foreign(self, name="away"):
+        session = ProjectSession.create(self.tmp / name)
+        session.close()
+        (session.path / LOCK_NAME).write_text(json.dumps(
+            {"pid": 1, "host": "laptop-7", "user": "carol", "opened_at": "2026-11-17T08:05:00Z"}))
+        return session.path
+
+    def test_a_project_open_on_another_computer_is_refused_until_open_anyway(self):
+        path = self._foreign()
+        anyway = _find(self.bar.view, "Button", "Open anyway")
+        self.assertFalse(anyway.visible)
+        _find(self.bar.view, "TextInput", "Project folder (.freyja)").value = str(path)
+        _find(self.bar.view, "Button", "Open project").clicks += 1
+        self.assertIsNone(self.state.project)
+        for text in ("laptop-7", "carol", "2026-11-17 08:05 UTC"):
+            self.assertIn(text, self._alert().object)
+        self.assertEqual(self._alert().alert_type, "warning")
+        self.assertTrue(anyway.visible)
+        anyway.clicks += 1
+        self.assertEqual(self.state.project.path, path)
+        self.assertIn("anyway", self._alert().object)  # opened, with the warning shown
+        self.assertFalse(anyway.visible)
+        self.assertEqual(json.loads((path / LOCK_NAME).read_text())["host"],
+                         socket.gethostname())
+
+    def test_startup_offers_open_anyway_for_a_foreign_lock(self):
+        path = self._foreign()
+        recent.remember(path)
+        state = WorkbenchState()
+        self.addCleanup(state.close_project)
+        message = open_startup_project(state)
+        self.assertIsNone(state.project)
+        self.assertIn("laptop-7", message)
+        bar = build_project_bar(state, startup_message=message)
+        anyway = _find(bar.view, "Button", "Open anyway")
+        self.assertTrue(anyway.visible)
+        anyway.clicks += 1
+        self.assertEqual(state.project.path, path)
+        # the desktop launcher's --force: the startup open itself forces
+        state.close_project()
+        (path / LOCK_NAME).write_text(json.dumps({"pid": 1, "host": "laptop-7"}))
+        other = WorkbenchState()
+        self.addCleanup(other.close_project)
+        self.assertIn("anyway", open_startup_project(other, force_path=path))
+        self.assertEqual(other.project.path, path)
 
     def test_import_legacy_database(self):
         legacy = self.tmp / "workbench.db"

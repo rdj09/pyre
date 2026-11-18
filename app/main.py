@@ -10,6 +10,7 @@ breaking `from app.pages import ...` et al.
 """
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Optional
 
 import panel as pn
@@ -183,6 +184,10 @@ def _wire(
     tabs.append((TAB_TITLES[6], _models_page()))
     tabs.append((TAB_TITLES[7], _changes_page()))
     tabs.param.watch(_on_active, "active")
+    # A saved version's simulated results arrived (in the background): its catalog entry
+    # and the Compare picker follow.
+    state.calc.watch("catalog", lambda changed: _refresh_catalog_tabs()
+                     if "saved" in changed else None)
     return tabs, _reload_all
 
 
@@ -216,11 +221,14 @@ def start_live_calculation(state: WorkbenchState) -> None:
     pn.state.add_periodic_callback(state.calc.tick, period=CALC_POLL_MS)
 
 
-def build_app() -> pn.template.BootstrapTemplate:
+def build_app(force_project: Optional[Path] = None) -> pn.template.BootstrapTemplate:
+    """One session's workbench. ``force_project``: open that (most recent) project even if
+    another computer has it open (``python -m desktop --force``)."""
     state = WorkbenchState()
     init_db(DB_PATH)
     start_live_calculation(state)
-    message = open_startup_project(state)  # the most recently used project, if any
+    # the most recently used project, if any
+    message = open_startup_project(state, force_path=force_project)
     if pn.state.curdoc is not None:  # closing the browser tab releases the project
         pn.state.on_session_destroyed(lambda _context: _end_session(state))
     return branded_template(build_workbench(state, startup_message=message))

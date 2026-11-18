@@ -6,6 +6,11 @@ worker; until it finishes, its last good values stay on screen with an
 "updating · n / N" badge. "Recalculate now" forces a full refresh. The "As original vs
 current" panel compares the headline figures on the original datasets with the current
 ones (the impact of the edits).
+
+Nothing here waits for the simulation. Save Version saves at once and the simulated
+results follow (``app.persistence``); "Export report" is downloadable once the simulation
+has finished (until then it says how far it is), and "Export now (provisional)" exports the
+years simulated so far, marked provisional.
 """
 
 from __future__ import annotations
@@ -31,19 +36,19 @@ from app.diagnostics import results_summary
 from app.models_service import MODEL_TITLES, experience_output
 from app.pages.notes import build_notes_editor
 from app.persistence import (
+    legacy_save_runs,
     recompute_saved,
     save_kwargs,
     save_project_version,
-    settle_for_save,
     write_recompute,
 )
 from app.report import (
     ReportNotReady,
-    build_report,
+    ReportPending,
     excel_bytes,
     html_bytes,
     report_filename,
-    save_version_report,
+    report_now,
 )
 from app.service import run_pricing
 from app.state import WorkbenchState
@@ -106,15 +111,14 @@ NOT_READY_TEXT = "Load data and configure a contract with at least one layer to 
 CURRENT_TEXT = "Results are current: every change recalculates them."
 
 
-def _save_current(state: WorkbenchState, label: str) -> int | str:
-    """Save the current model as a new version; returns the new id or the refusal text.
+def _save_current(state: WorkbenchState, label: str) -> int:
+    """Save the current model as a new (legacy) version; returns the new id at once.
 
-    Results are always current, so the saved inputs and saved results agree; the audit
-    trail (original inputs + edit log) is always attached.
+    Never waits for the simulation: the version is saved with every final result, and a
+    model still being simulated is added to it when the simulation of these inputs
+    finishes (``app.persistence.legacy_save_runs``). The audit trail (original inputs +
+    edit log) is always attached.
     """
-    refusal = settle_for_save(state)
-    if refusal is not None:
-        return refusal
     snapshot = ModelSnapshot(
         claims=state.claims,
         exposures=state.exposures,
@@ -130,20 +134,27 @@ def _save_current(state: WorkbenchState, label: str) -> int | str:
         contract_metadata=snapshot.contract_metadata,
         layers=state.original_layers if state.original_layers is not None else snapshot.layers,
     )
-    extras = save_kwargs(state)
-    new_version_id = save_version(
-        DB_PATH,
-        snapshot,
-        label=label,
-        parent_id=state.loaded_version_id,
-        original=original,
-        edit_log=state.edit_log,
-        **extras,
-    )
-    state.notes_baseline = {note.section_key: note for note in extras["notes"]}
+    db_path = DB_PATH
+    notes: list = []
+
+    def write(runs: dict, charts: Optional[dict]) -> int:
+        extras = save_kwargs(state, model_runs=runs, charts=charts)
+        notes.extend(extras["notes"])
+        return save_version(
+            db_path,
+            snapshot,
+            label=label,
+            parent_id=state.loaded_version_id,
+            original=original,
+            edit_log=state.edit_log,
+            **extras,
+        )
+
+    new_version_id = legacy_save_runs(state, db_path, write)
+    state.notes_baseline = {note.section_key: note for note in notes}
     by_layer_year, exposures_by_year = state.calc.experience_rows()
     if by_layer_year or exposures_by_year:
-        save_results(DB_PATH, new_version_id, by_layer_year, exposures_by_year)
+        save_results(db_path, new_version_id, by_layer_year, exposures_by_year)
     return new_version_id
 
 
@@ -277,8 +288,8 @@ def build_results_page(
     summary_slot = pn.Row()
 
     def _export_results() -> io.BytesIO:
+        # What is on screen, at once: a model still simulating is marked "updating".
         buffer = io.BytesIO()
-        state.calc.settle()
         if state.results is None:
             status.object = "Nothing to export -- load data and configure a contract first."
             status.alert_type = "warning"
@@ -314,28 +325,41 @@ def build_results_page(
         visible=state.results is not None,
     )
 
-    def _report(render: Callable[..., io.BytesIO]) -> io.BytesIO:
-        # The pricing report (app.report): one self-contained HTML page or a workbook.
+    def _report(render: Callable[..., io.BytesIO], provisional: bool) -> io.BytesIO:
+        # The pricing report (app.report): one self-contained HTML page or a workbook. Never
+        # waits: the final report, or (provisional) the years simulated so far.
         try:
-            return render(build_report(state))
+            try:
+                report = report_now(state, provisional=provisional)
+            except ReportPending:
+                if provisional:
+                    raise
+                # clicked just as an edit restarted the simulation: what there is, marked
+                report = report_now(state, provisional=True)
+        except ReportPending as exc:
+            status.param.update(object=f"No simulated years to report yet ({exc}).",
+                                alert_type="warning")
+            return io.BytesIO()
         except ReportNotReady as exc:
             status.param.update(object=f"Nothing to report yet: {exc}.", alert_type="warning")
             return io.BytesIO()
+        return render(report)
 
-    report_html_button = pn.widgets.FileDownload(
-        label="Export report (HTML)",
-        filename=report_filename(state, "html"),
-        callback=lambda: _report(html_bytes),
-        button_type="default",
-        visible=state.results is not None,
-    )
-    report_excel_button = pn.widgets.FileDownload(
-        label="Export report (Excel)",
-        filename=report_filename(state, "xlsx"),
-        callback=lambda: _report(excel_bytes),
-        button_type="default",
-        visible=state.results is not None,
-    )
+    def _download(fmt: str, render: Callable[..., io.BytesIO], provisional: bool):
+        extension = "html" if fmt == "HTML" else "xlsx"
+        return pn.widgets.FileDownload(
+            label=f"Export now (provisional): {fmt}" if provisional else f"Export report ({fmt})",
+            filename=report_filename(state, extension, provisional=provisional),
+            callback=lambda: _report(render, provisional),
+            button_type="default",
+            visible=state.results is not None and not provisional,
+        )
+
+    report_html_button = _download("HTML", html_bytes, False)
+    report_excel_button = _download("Excel", excel_bytes, False)
+    provisional_html_button = _download("HTML", html_bytes, True)
+    provisional_excel_button = _download("Excel", excel_bytes, True)
+    saves_note = pn.pane.Markdown("", css_classes=["freyja-updating"])
 
     def _refresh(_changed: Optional[set[str]] = None) -> None:
         """Show the state's current results (also after background progress)."""
@@ -363,9 +387,31 @@ def build_results_page(
         comparison_note.object = note
         summary_slot[:] = [_summary_strip(state)]
         export_button.visible = state.results is not None
-        for button, extension in ((report_html_button, "html"), (report_excel_button, "xlsx")):
-            button.param.update(visible=state.results is not None,
-                                filename=report_filename(state, extension))
+        _refresh_exports()
+
+    def _refresh_exports() -> None:
+        # Auto-ready: the report buttons follow the simulation; never a blocking wait.
+        shown = state.results is not None
+        final = state.calc.final()
+        progress = state.calc.export_progress()
+        how_far = (f"{progress.n_done:,} / {progress.n_total:,}" if progress is not None
+                   else "starting")
+        for button, fmt, ext in ((report_html_button, "HTML", "html"),
+                                 (report_excel_button, "Excel", "xlsx")):
+            button.param.update(
+                visible=shown, disabled=not final, filename=report_filename(state, ext),
+                label=(f"Export report ({fmt})" if final else
+                       f"Report ({fmt}) ready when the simulation finishes · {how_far}"),
+            )
+        for button, ext in ((provisional_html_button, "html"),
+                            (provisional_excel_button, "xlsx")):
+            button.param.update(
+                visible=shown and not final,
+                disabled=progress is None or progress.n_done == 0,
+                filename=report_filename(state, ext, provisional=True),
+            )
+        saves = list(state.version_saves.values())[-3:]
+        saves_note.object = "\n\n".join(save.text() for save in saves if save.pending)
 
     def _on_recalculate_now(_event):
         state.recalculate(force=True)
@@ -374,36 +420,32 @@ def build_results_page(
             on_run()
 
     def _on_save_version(_event):
+        # Saves at once; a model still simulating follows when its simulation is done.
         if state.project is not None:
             # Project mode: a checkpoint of the project's event log (app.project).
             saved = save_project_version(state, version_label_input.value)
-            if isinstance(saved, str):
-                status.object, status.alert_type = saved, "warning"
-                return
-            status.object = f"Saved version #{saved} in project {state.project.name}."
-            status.alert_type = "success"
-            if state.project.last_export_error:
-                status.object += f" ({state.project.last_export_error})"
-                status.alert_type = "warning"
-            else:
-                try:  # the pricing report travels with the version folder
-                    save_version_report(state, saved)
-                except (ReportNotReady, OSError, ValueError) as exc:
-                    status.object += f" (report not written to the version folder: {exc})"
-                    status.alert_type = "warning"
+            save = state.version_saves[saved]
+            text = f"Saved version #{saved} in project {state.project.name}."
+            kind = "success"
+            if save.done and not save.ok:
+                text, kind = f"{text} {save.message}", "warning"
+            elif state.project.last_export_error:
+                text, kind = f"{text} ({state.project.last_export_error})", "warning"
+            elif not save.done:
+                text += " Its simulation results follow when the simulation finishes."
+            status.param.update(object=text, alert_type=kind)
+            _refresh_exports()
             if on_save is not None:
                 on_save()
             return
         result = _save_current(state, version_label_input.value)
-        if isinstance(result, str):
-            status.object = result
-            status.alert_type = "warning"
-            return
         state.loaded_version_id = result
         recalculate_button.visible = True
         _refresh()
-        status.object = f"Saved version #{result}."
-        status.alert_type = "success"
+        text = f"Saved version #{result}."
+        if not state.version_saves[result].done:
+            text += " Its simulation results follow when the simulation finishes."
+        status.param.update(object=text, alert_type="success")
         if on_save is not None:
             on_save()
 
@@ -485,6 +527,8 @@ def build_results_page(
         comparison_note,
         comparison_table,
         pn.Row(version_label_input, save_version_button, recalculate_button),
-        pn.Row(report_html_button, report_excel_button, export_button),
+        saves_note,
+        pn.Row(report_html_button, report_excel_button, provisional_html_button,
+               provisional_excel_button, export_button),
         build_notes_editor(state, "experience", DB_PATH),
     )
