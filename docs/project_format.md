@@ -124,4 +124,6 @@ its own originals; edits keep their original time and user; differences the lega
 did not record (e.g. contract changes) become edits by `legacy import`; model settings
 become `setting` events; results and every note revision are copied. Each imported version
 replays to the legacy saved inputs. Saved chart data and widget view settings are not
-imported — charts are redrawn from the results.
+imported — charts are redrawn from the results. The legacy file is only read: the import
+copies it (with any `-wal`, `-shm` or `-journal` file beside it) to a temporary folder and
+upgrades and reads the copy, so the old database keeps its bytes and modification time.

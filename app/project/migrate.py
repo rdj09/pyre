@@ -18,11 +18,17 @@ user keeps their history:
 The imported version's replayed inputs equal the legacy saved inputs; any version that
 cannot be read or reproduced is reported in ``MigrationReport.warnings``. Saved chart data
 and widget view settings are not imported (charts are redrawn from the results).
+
+The legacy file is never written to: it is copied (with any ``-wal`` / ``-shm`` /
+``-journal`` beside it) into a temporary folder, and the copy is brought up to the current
+legacy schema and read.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -63,10 +69,33 @@ def import_legacy_db(
     path: Path | str, project_dir: Path | str, *, name: Optional[str] = None
 ) -> MigrationReport:
     """Create the project ``project_dir`` from the legacy database at ``path``."""
-    path = Path(path)
-    if not path.exists():
-        raise ProjectError(f"{path} does not exist")
-    db.init_db(path)  # an older legacy file gains any missing tables/columns (no data change)
+    source = Path(path)
+    if not source.is_file():
+        raise ProjectError(f"{source} does not exist")
+    with tempfile.TemporaryDirectory(prefix="freyja-legacy-") as tmp:
+        return _import_copy(_private_copy(source, Path(tmp)), project_dir, name)
+
+
+# SQLite keeps uncommitted or not yet checkpointed changes beside the database file.
+_SIDE_FILES = ("-wal", "-shm", "-journal")
+
+
+def _private_copy(source: Path, folder: Path) -> Path:
+    """A copy of the legacy database (and its side files) that only this import uses."""
+    copy = folder / source.name
+    try:
+        shutil.copyfile(source, copy)
+        for suffix in _SIDE_FILES:
+            side = source.with_name(source.name + suffix)
+            if side.is_file():
+                shutil.copyfile(side, copy.with_name(copy.name + suffix))
+    except OSError as exc:
+        raise ProjectError(f"{source} cannot be read ({exc})") from exc
+    return copy
+
+
+def _import_copy(path: Path, project_dir: Path | str, name: Optional[str]) -> MigrationReport:
+    db.init_db(path)  # an older legacy file gains any missing tables/columns (the copy only)
     summaries = sorted(db.list_versions(path), key=lambda s: s.id)
     session = ProjectSession.create(project_dir, name)
     report = MigrationReport(project_path=session.path)
