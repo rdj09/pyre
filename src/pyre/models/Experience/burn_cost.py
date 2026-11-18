@@ -1,5 +1,5 @@
 from enum import Enum, auto
-from math import exp
+from math import exp, isinf
 from typing import Any, Dict, List, Optional, Union, Callable
 from ...models.Experience.experience_preparer import (
     ExperienceModelData,
@@ -7,6 +7,16 @@ from ...models.Experience.experience_preparer import (
     is_stop_loss,
 )
 from ...treaty.contracts import RIContract, RILayer
+
+def _has_annual_terms(layer: Optional[RILayer]) -> bool:
+    """Whether ``layer``'s annual terms can change a year's reported total: a stop loss
+    (it attaches to the ground-up total), an aggregate deductible, or a finite annual
+    capacity (an aggregate limit, or reinstatements on an XoL-family layer)."""
+    if layer is None:
+        return False
+    return (is_stop_loss(layer) or layer.aggregate_attachment != 0.0
+            or not isinf(layer.aggregate_capacity))
+
 
 def chainladder_method(data: float, development_factor: float) -> float:
     """
@@ -377,6 +387,11 @@ class BurnCostModel:
         exactly as :func:`~pyre.models.Experience.experience_preparer.summarize_by_layer_year`
         applies them to ``ceded_incurred``. Years without claims for the layer are absent.
 
+        A layer whose annual terms do nothing (not a stop loss, no aggregate deductible,
+        unlimited capacity: aggregate limit 0 and no reinstatements that count) -- or no
+        layer at all -- returns the per-occurrence sums untouched, a negative year total
+        (net recoveries) included, exactly as the burn cost read them before the terms.
+
         Returns:
             Dict[int, float]: Mapping of modelling year to the post-terms reported loss.
         """
@@ -384,6 +399,13 @@ class BurnCostModel:
         if self._layer_id not in all_claims:
             return {}
         layer = self._layer()
+        if not _has_annual_terms(layer):
+            # No-op terms: the per-occurrence sums exactly as before the terms existed --
+            # ``annual_ceded`` would floor a negative year total (recoveries) at 0.
+            return {
+                year: values.get("latest_incurred", 0.0)
+                for year, values in all_claims[self._layer_id].items()
+            }
         ground_up: Dict[int, Dict[str, Any]] = (
             self._data.aggregate_ground_up_claims if is_stop_loss(layer) else {}
         )
@@ -411,8 +433,8 @@ class BurnCostModel:
         The terms are applied **before** development, so a developed year can exceed the
         aggregate limit (or capacity): that is the chosen convention. Default terms (no
         aggregate deductible, aggregate limit 0, no reinstatements) leave the per-occurrence
-        sums unchanged (a negative year total is floored at 0, as in
-        ``summarize_by_layer_year``).
+        sums -- and so every burn cost -- exactly as before, a negative year total included
+        (``summarize_by_layer_year`` floors that at 0; active terms floor it here too).
 
         Returns:
             Dict[int, float]: Mapping of modelling year to calculated burn cost.

@@ -228,5 +228,73 @@ class TestDefaultTermsUnchanged(_Case):
                             _by_year([0.105, 0.25, 0.0]))
 
 
+class TestDefaultTermsKeepANegativeYear(_Case):
+    """Review: a quota share (50%) of claims already in excess of their deductible may report
+    a negative year (net recoveries). Default terms must give the burn cost of d593910 --
+    the raw per-occurrence sum, negative included -- for every method, Cape Cod prior too.
+    Active terms floor it at 0 as ``summarize_by_layer_year`` does."""
+
+    YEARS = (
+        [2 * M, 1 * M],    # r = 1m, 0.5m      R = 1.5m
+        [-3 * M, 1 * M],   # r = -1.5m, 0.5m   R = -1m (negative)
+        [4 * M],           # r = 2m            R = 2m
+    )
+    DEV = [1.5, 1.2, 2.0]
+
+    def _data(self, layer):
+        from datetime import date
+
+        from pyre import Claim, ClaimDevelopmentHistory, Claims, ClaimsMetaData
+        from pyre.models.Experience.experience_preparer import ExperienceModelData
+        from tests.test_review_hand_checks import _contract
+
+        base = _experience_data(layer, self.YEARS)
+        claims = [
+            Claim(
+                ClaimsMetaData(claim_id=f"{i}-{j}", currency="USD", contract_limit=1e12,
+                               loss_date=date(FIRST_YEAR + i, 6, 1),
+                               claim_in_xs_of_deductible=True),
+                ClaimDevelopmentHistory(development_months=[12], cumulative_dev_paid=[x],
+                                        cumulative_dev_incurred=[x]),
+            )
+            for i, year in enumerate(self.YEARS) for j, x in enumerate(year)
+        ]
+        return ExperienceModelData(Claims(claims), base.exposures, _contract([layer]))
+
+    def test_default_terms_keep_the_negative_year(self):
+        layer = _layer(ContractType.QUOTA_SHARE, 0.0, 0.0, cession=0.5)
+        data = self._data(layer)
+        self.assert_by_year(BurnCostModel(data, layer.layer_id).reported_layer_losses(),
+                            _by_year([1.5 * M, -1 * M, 2 * M]))
+        self.assert_by_year(self.burn(data, layer, ProjectionMethods.CHAINLADDER, self.DEV),
+                            _by_year([0.225,     # 1.5m x 1.5 / 10m
+                                      -0.12,     # -1m x 1.2 / 10m
+                                      0.4]))     # 2m x 2 / 10m
+        self.assert_by_year(
+            self.burn(data, layer, ProjectionMethods.BF, self.DEV, a_priori=0.1),
+            _by_year([(1.5 * M + (1 - 1 / 1.5) * M) / E,    # 1.8333m
+                      (-1 * M + (1 - 1 / 1.2) * M) / E,     # -0.8333m
+                      (2 * M + 0.5 * M) / E]))              # 2.5m
+        # Every method equals the contract-less view (the pre-terms code path).
+        legacy = SimpleNamespace(
+            exposures=data.exposures,
+            aggregate_subject_contract_claims=data.aggregate_subject_contract_claims,
+            aggregate_exposures=data.aggregate_exposures,
+        )
+        for method in ProjectionMethods:
+            with self.subTest(method=method.name):
+                self.assertEqual(self.burn(data, layer, method, self.DEV, a_priori=0.1),
+                                 self.burn(legacy, layer, method, self.DEV, a_priori=0.1))
+
+    def test_active_terms_floor_the_negative_year(self):
+        # An aggregate limit of 100m never binds here, but the terms are active: C =
+        # min(max(R, 0), 100m) = 1.5m, 0, 2m -- summarize_by_layer_year's ceded_incurred.
+        layer = _layer(ContractType.QUOTA_SHARE, 0.0, 0.0, cession=0.5, al=100 * M)
+        data = self._data(layer)
+        self.assert_reported_matches_experience_rating(data, layer, [1.5 * M, 0.0, 2 * M])
+        self.assert_by_year(self.burn(data, layer, ProjectionMethods.CHAINLADDER, self.DEV),
+                            _by_year([0.225, 0.0, 0.4]))
+
+
 if __name__ == "__main__":
     unittest.main()
