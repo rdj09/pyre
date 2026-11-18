@@ -154,6 +154,11 @@ produce no `git diff` for `app/assets/brand/*.svg`.
       and `latest_incurred_after_terms`, the amount developed into `ultimate` — so a
       developed year can exceed the aggregate limit
       ([Models: burn cost](models.md#burn-cost)).
+    - **Per-year method and a-priori** — a per-year cell showing the page-level
+      **Method** or **A priori** follows it: change the dropdown or the input and those
+      cells change at once, so the table always shows what **Run** will use. A cell you
+      set to a different value is a per-year override and keeps it when the page-level
+      setting changes; setting it back to the page-level value makes it follow again.
     - **Choosing the years** — the burn cost's per-year table has two tick columns, two
       independent selections; every year is ticked by default, and so is a year that
       arrives with new data. Untick, then **Run burn cost**: the line above the table shows

@@ -39,6 +39,9 @@ SELECTIONS = {
     "cape_cod_excluded_years": ("in_cape_cod_elr", "In Cape Cod ELR"),
     "weighted_excluded_years": ("in_weighted_burn_cost", "In weighted burn cost"),
 }
+# Per-year columns that fall back to a page-level setting (column -> setting): a cell
+# showing that setting's value follows it, so changing the setting moves those cells too.
+FOLLOWS_DEFAULT = {"method": "method", "a_priori": "a_priori"}
 UPDATING_TEXT = "{badge} — showing the last results until the simulation finishes."
 
 OPTIONS: dict[tuple[str, str], list] = {
@@ -125,25 +128,57 @@ def _year_table(df: pd.DataFrame) -> pn.widgets.Tabulator:
     )
 
 
-def _read_year_table(df: pd.DataFrame, settings: dict[str, Any]) -> None:
-    """Store only per-year values that differ from the page-level defaults, and each
-    selection's unticked years as its exclusion list (excluded years that are not in the
-    table -- not in the data now -- are kept)."""
+def _same(a: Any, b: Any) -> bool:
+    """Cell equality for the per-year table (numbers compared as floats)."""
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return float(a) == float(b)
+    return bool(a == b)
+
+
+def _sync_year_defaults(
+    table: pn.widgets.Tabulator, shown: dict[str, Any], column: str, new_default: Any
+) -> None:
+    """The page-level ``column`` setting changed to ``new_default``: every per-year cell
+    still showing the previous default follows it; cells holding another value are
+    per-year overrides and keep it. ``shown`` records the default the table now shows."""
+    if new_default is None:  # a cleared input: keep showing the last default
+        return
+    df = table.value.copy()
+    old = shown.get(column)
+    if column in df.columns:
+        follows = [_same(value, old) for value in df[column]]
+        df.loc[follows, column] = new_default
+        table.value = df
+    shown[column] = new_default
+
+
+def _read_year_table(
+    df: pd.DataFrame, settings: dict[str, Any],
+    shown_defaults: Optional[dict[str, Any]] = None,
+) -> None:
+    """Store only per-year values that are overrides, and each selection's unticked years
+    as its exclusion list (excluded years that are not in the table -- not in the data
+    now -- are kept).
+
+    A method / a-priori cell equal to the default the table was showing (``shown_defaults``, by
+    column) follows the page-level setting and is not stored, even if that setting has
+    just changed; any other value is stored when it differs from the current setting.
+    Without ``shown_defaults`` the current setting is taken as the shown default."""
     shown = {int(year) for year in df["modelling_year"]}
     for key, (column, _title) in SELECTIONS.items():
         kept = [int(year) for year in settings.get(key) or [] if int(year) not in shown]
         unticked = [int(row["modelling_year"]) for _, row in df.iterrows() if not row[column]]
         settings[key] = sorted({*kept, *unticked})
     for map_key, (column, default) in YEAR_MAPS.items():
-        if column == "method":
-            default = settings["method"]
-        elif column == "a_priori":
-            default = settings["a_priori"]
+        follows_default = default
+        if column in FOLLOWS_DEFAULT:
+            default = settings[FOLLOWS_DEFAULT[column]]
+            follows_default = (shown_defaults or {}).get(column, default)
         settings[map_key] = {
             str(int(row["modelling_year"])): (str(row[column]) if column == "method"
                                               else float(row[column]))
             for _, row in df.iterrows()
-            if row[column] != default
+            if not _same(row[column], follows_default) and not _same(row[column], default)
         }
 
 
@@ -196,6 +231,17 @@ def build_model_page(
     settings = state.settings_for(model_key)
     widgets = _settings_widgets(state, model_key, settings)
     year_table = _year_table(_year_frame(state, settings)) if model_key == "burn_cost" else None
+    # The page-level defaults the per-year table currently shows (see _sync_year_defaults).
+    shown_defaults: dict[str, Any] = {}
+    if year_table is not None:
+        shown_defaults.update({column: settings[key] for column, key in FOLLOWS_DEFAULT.items()})
+        for column, key in FOLLOWS_DEFAULT.items():
+            if key in widgets:
+                widgets[key].param.watch(
+                    lambda event, column=column: _sync_year_defaults(
+                        year_table, shown_defaults, column, event.new),
+                    "value",
+                )
     run_button = pn.widgets.Button(name=f"Run {MODEL_TITLES[model_key].lower()}",
                                    button_type="primary")
     status = pn.pane.Alert("", alert_type="info", visible=False)
@@ -223,7 +269,7 @@ def build_model_page(
         }
         if year_table is not None:
             merged = {**state.settings_for(model_key), **values}
-            _read_year_table(year_table.value, merged)
+            _read_year_table(year_table.value, merged, shown_defaults)
             values.update({key: merged[key] for key in (*YEAR_MAPS, *SELECTIONS)})
         # Committed as model-setting changes first when a project is open; the change
         # recalculates the model (and everything else depending on these settings).
