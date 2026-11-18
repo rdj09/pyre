@@ -214,7 +214,8 @@ For each modelling year the burn cost:
    the same `RILayer.annual_ceded` that `summarize_by_layer_year` uses
    ([Treaty: annual terms](treaty.md#annual-terms-aggregate-deductible-aggregate-limit-reinstatements-stop-loss));
    `model.reported_layer_losses()` returns these post-terms amounts, which equal the
-   by-layer-year table's `ceded_incurred`;
+   by-layer-year table's `ceded_incurred` (except a negative year total -- net recoveries --
+   under default terms: the burn cost keeps it as it always did, the table shows 0);
 3. **then** develops that amount with the year's projection method (chain ladder, BF,
    Cape Cod — the Cape Cod prior is built from the post-terms amounts too) and divides the
    ultimate by the earned exposure.
