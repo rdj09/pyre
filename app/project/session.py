@@ -472,39 +472,57 @@ class ProjectSession:
         parent_id: Optional[int] = None,
         is_final: bool = False,
         results: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        pending: Optional[Mapping[str, Mapping[str, Any]]] = None,
         notes: Optional[Sequence[NoteRecord]] = None,
         created_at: Optional[str] = None,
         write_export: bool = True,
     ) -> int:
         """Checkpoint the current state (cursor = last event) with its results and notes
-        (default: the latest working notes), then write ``versions/NNNN-label/``."""
-        from app.project.bundle import write_version_export
+        (default: the latest working notes), then write ``versions/NNNN-label/``.
 
+        ``pending`` (``{model_key: settings}``): models still being simulated; each gets a
+        pending row stamped with the same ``inputs_hash`` its result will have, to be
+        filled in by ``ProjectStore.attach_results``."""
         version_id = self.store.save_version(
             label,
             event_cursor=self.store.last_seq(),
             parent_id=parent_id,
             is_final=is_final,
             results=self.results_payload(results or {}),
+            pending=self.results_payload(
+                {key: {"settings": settings} for key, settings in (pending or {}).items()}
+            ),
             notes=list(self.store.notes(None).values()) if notes is None else list(notes),
             created_at=created_at,
         )
         if write_export:
-            self._export(version_id, write_version_export)
+            self.export_version(version_id)
         return version_id
 
-    def _export(self, version_id: int, writer: Any) -> None:
+    def export_version(
+        self, version_id: int, reports: Optional[Mapping[str, bytes]] = None
+    ) -> bool:
+        """(Re)write the version's folder (with ``reports``, see
+        ``app.project.bundle.write_version_export``); False (and ``last_export_error``) if
+        it could not be written -- the database still holds the version."""
+        from app.project.bundle import write_version_export
+
+        return self._export(
+            version_id, lambda store, vid: write_version_export(store, vid, reports=reports)
+        )
+
+    def _export(self, version_id: int, writer: Any) -> bool:
         try:
             writer(self.store, version_id)
             self.last_export_error = None
+            return True
         except (OSError, ValueError) as exc:  # the DB already holds the version
             self.last_export_error = f"version {version_id} export folder not written: {exc}"
+            return False
 
     def copy_version(self, version_id: int, label: str) -> int:
-        from app.project.bundle import write_version_export
-
         new_id = self.store.copy_version(version_id, label)
-        self._export(new_id, write_version_export)
+        self.export_version(new_id)
         return new_id
 
     def working_notes(self) -> dict[str, NoteRecord]:

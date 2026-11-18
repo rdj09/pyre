@@ -2,16 +2,27 @@
 
 Pages call these so Save / Load / Refresh-from-database / Recompute behave the
 same everywhere and stay unit-testable without a Panel server.
+
+Saving a version never waits for the simulation. ``save_project_version`` commits the
+version at once with every result that is already final, and a pending row for each model
+still being simulated; a ``LiveCalc.snapshot`` pins the version's inputs, and when their
+simulation is done ``deliver_version_results`` attaches the results (to every version
+waiting for the same inputs) and rewrites the version folder with ``results.json``, the
+reports and its results manifest. ``state.version_saves`` tracks each save for the page;
+``resume_version_results`` picks up versions left pending when a project is opened.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import pandas as pd
 
+from app.calc.live import Snapshot, replay_inputs
+from app.calc.pricing_graph import settings_node
 from app.chart_cache import (
     ChartBundle,
     ChartDiff,
@@ -33,45 +44,229 @@ from app.db import (
     save_model_runs,
 )
 from app.frames import frame_from_payload
-from app.models_service import MODEL_TITLES, ModelOutput, run_model
+from app.models_service import MODEL_KEYS, MODEL_TITLES, ModelOutput, run_model
 from app.notes import NoteRecord
 from app.service import PricingResults
 from app.state import WorkbenchState
 from pyre import ExperienceModelData, RIContract
 
+if TYPE_CHECKING:  # pragma: no cover
+    from app.project.session import ProjectSession
+    from app.project.store import ProjectStore
+
+log = logging.getLogger(__name__)
+
+
+
+@dataclass
+class VersionSave:
+    """One saved version whose results may still be on their way (``state.version_saves``).
+
+    ``message`` stays ``None`` until the simulation of the version's inputs is done and its
+    results were attached (or could not be)."""
+
+    version_id: int
+    snapshot: Snapshot
+    pending: list[str]  # the models saved as pending
+    legacy: bool = False  # a data/workbench.db version (no project open)
+    message: Optional[str] = None
+    ok: bool = True
+
+    @property
+    def done(self) -> bool:
+        return self.message is not None
+
+    def text(self) -> str:
+        """What the results tab says about this save."""
+        if self.message is not None:
+            return self.message
+        progress = self.snapshot.progress()
+        how_far = progress.badge().removeprefix("updating · ") if progress else "starting"
+        names = ", ".join(MODEL_TITLES.get(k, k) for k in self.pending)
+        return (f"Version #{self.version_id}: {names} results follow when the simulation of "
+                f"its inputs finishes · {how_far}. Keep working: later edits do not change "
+                "them.")
+
+
+def snapshot_runs(snapshot: Snapshot) -> tuple[dict[str, dict], dict[str, dict]]:
+    """``(final, pending)`` of a snapshot's current data: ``{model: {settings, outputs}}``
+    for every result that can be had now, ``{model: settings}`` for each still being
+    simulated."""
+    pg = snapshot.graphs["current"]
+    final: dict[str, dict] = {}
+    pending: dict[str, dict] = {}
+    if not pg.inputs.ready:
+        return final, pending
+    for key in MODEL_KEYS:
+        settings = dict(pg.graph.input_value(settings_node(key)))
+        if snapshot.result is not None:
+            output = snapshot.result.outputs["current"].get(key)
+            if output is not None:
+                final[key] = {"settings": settings, "outputs": output.to_dict()}
+        elif pg.needs_worker(key):
+            pending[key] = settings
+        else:
+            final[key] = {"settings": settings, "outputs": pg.model_output(key).to_dict()}
+    return final, pending
+
 
 def save_project_version(
     state: WorkbenchState, label: str, *, is_final: bool = False
-) -> int | str:
-    """Save the open project's current state as a version; the new id or a refusal text.
+) -> int:
+    """Save the open project's current state as a version; returns its id at once.
 
-    Results are always current, so saved inputs and saved results agree: any simulation
-    still updating is finished first (``calc.settle``). The version is a checkpoint of the
-    event log (cursor = last event) plus its results and the latest working notes; its
-    export folder ``versions/NNNN-label/`` is written too.
-    """
-    assert state.project is not None
-    refusal = settle_for_save(state)
-    if refusal is not None:
-        return refusal
-    version_id = state.project.save_version(
+    Never waits for the simulation: the version (event cursor, inputs, originals, edits,
+    settings, notes and every final result) is committed now and its folder written; a
+    model still being simulated is saved as pending and filled in, with the reports,
+    when the simulation of exactly these inputs finishes -- whatever is edited meanwhile
+    (``state.version_saves[id]`` follows it)."""
+    session = state.project
+    assert session is not None
+    snap = state.calc.snapshot(label=f"version {label}", owner=session)
+    final, pending = snapshot_runs(snap)
+    version_id = session.save_version(
         label.strip() or "Untitled",
         parent_id=state.project_version_id,
         is_final=is_final,
-        results=state.model_runs_payload(),
+        results=final,
+        pending=pending,
+        write_export=not snap.done,  # done: written once below, with the reports
     )
     state.project_version_id = version_id
+    save = VersionSave(version_id, snap, sorted(pending))
+    state.version_saves[version_id] = save
+    snap.on_done(_deliverer(session, version_id, save))
     return version_id
 
 
-def settle_for_save(state: WorkbenchState) -> str | None:
-    """Finish any calculation still updating so a save pairs inputs with their results;
-    the refusal text if some model output still is not current (never expected)."""
-    state.calc.settle()
-    if state.stale_models:
-        names = ", ".join(MODEL_TITLES[k] for k in sorted(state.stale_models))
-        return f"These results are still updating — try again in a moment: {names}."
-    return None
+def _finish(save: VersionSave, outcome: tuple[bool, str]) -> None:
+    save.ok, save.message = outcome
+
+
+def deliver_version_results(
+    session: "ProjectSession", version_id: int, snap: Snapshot
+) -> tuple[bool, str]:
+    """Attach a finished snapshot's results to ``version_id`` -- and to every other version
+    waiting for the same results (a copy, same ``inputs_hash``) -- then rewrite those
+    versions' folders with ``results.json``, the reports and the results manifest.
+    Returns ``(ok, message)``."""
+    store = session.store
+    if snap.error is not None:
+        return False, (f"Version #{version_id}: the simulation failed ({snap.error}); its "
+                       "results stay pending and are retried when the project is next opened.")
+    assert snap.result is not None
+    outputs = snap.result.outputs.get("current", {})
+    waiting = store.pending_results()
+    targets = {version_id}
+    for model, row in waiting.get(version_id, {}).items():
+        output = outputs.get(model)
+        if output is None:
+            continue
+        run = {"outputs": output.to_dict()}
+        for vid, rows in waiting.items():
+            other = rows.get(model)
+            if other is not None and other["inputs_hash"] == row["inputs_hash"]:
+                if store.attach_results(vid, model, run, row["inputs_hash"]):
+                    targets.add(vid)
+    problems = []
+    for vid in sorted(targets):
+        problem = write_version_folder(session, vid, snap)
+        if problem:
+            problems.append(problem)
+    if problems:
+        return False, f"Version #{version_id}: results saved; " + "; ".join(problems)
+    copies = sorted(targets - {version_id})
+    also = f" (and to the copies #{', #'.join(map(str, copies))})" if copies else ""
+    return True, (f"Version #{version_id}: every result is final and was added to its folder "
+                  f"with the report{also}.")
+
+
+def write_version_folder(
+    session: "ProjectSession", version_id: int, snap: Snapshot
+) -> Optional[str]:
+    """Rewrite a version's folder with the report of ``snap``'s result (no report when the
+    inputs are incomplete). The problem, if the folder could not be written."""
+    from app.report import ReportNotReady, report_files, version_report
+
+    assert snap.result is not None
+    problem = None
+    try:
+        reports = report_files(version_report(session.store, version_id, snap.result))
+    except ReportNotReady:  # incomplete inputs: nothing to report
+        reports = {}
+    except Exception as exc:  # the results still go into the folder
+        log.exception("report of version %s not written", version_id)
+        reports, problem = {}, f"report not written ({type(exc).__name__}: {exc})"
+    if not session.export_version(version_id, reports=reports):
+        return session.last_export_error
+    return problem
+
+
+def resume_version_results(state: WorkbenchState) -> list[int]:
+    """Pick up the open project's versions whose results were still pending when it was
+    last closed (or whose folder could not be rewritten when they arrived): pin each
+    version's inputs again (fits and simulations come back from the cache folder) and
+    deliver them as for a fresh save. Returns those version ids."""
+    from app.project.bundle import pending_folders
+
+    session = state.project
+    assert session is not None
+    store: "ProjectStore" = session.store
+    pending = store.pending_results()
+    vids = sorted(set(pending) | set(pending_folders(store)))
+    for vid in vids:
+        rs = store.version_state(vid)
+        snap = state.calc.snapshot(
+            inputs={"current": replay_inputs(rs), "original": replay_inputs(rs, original=True)},
+            label=f"version #{vid}", owner=session,
+        )
+        save = VersionSave(vid, snap, sorted(pending.get(vid, {})))
+        state.version_saves[vid] = save
+        snap.on_done(_deliverer(session, vid, save))
+    return vids
+
+
+def _deliverer(
+    session: "ProjectSession", version_id: int, save: VersionSave
+) -> Callable[[Snapshot], None]:
+    def deliver(done: Snapshot) -> None:
+        _finish(save, deliver_version_results(session, version_id, done))
+
+    return deliver
+
+
+def legacy_save_runs(
+    state: WorkbenchState, db_path: Path, on_saved: Callable[[dict, Optional[dict]], int]
+) -> int:
+    """Save a legacy (``data/workbench.db``) version without waiting: ``on_saved(final runs,
+    final chart payloads)`` writes the version and returns its id; once the pending
+    simulation is done its runs and charts replace the version's stored ones."""
+    snap = state.calc.snapshot(label="legacy version")
+    final, pending = snapshot_runs(snap)
+    charts = None
+    if pending and state.frozen_bundle is None:
+        outputs = {k: v for k, v in state.model_outputs.items() if k not in pending}
+        charts = bundle_to_payloads(build_bundle(state.claims, list(state.layers), outputs))
+    version_id = on_saved(final, charts)
+    save = VersionSave(version_id, snap, sorted(pending), legacy=True)
+    state.version_saves[version_id] = save
+    if not pending:
+        save.message = f"Saved version #{version_id}."
+        return version_id
+
+    def deliver(done: Snapshot) -> None:
+        if done.error is not None or done.result is None:
+            _finish(save, (False, f"Version #{version_id}: the simulation failed "
+                                  f"({done.error}); its simulation results were not saved."))
+            return
+        runs, _ = snapshot_runs(done)
+        save_model_runs(db_path, version_id, runs)
+        if done.result.bundle is not None:
+            save_chart_cache(db_path, version_id, bundle_to_payloads(done.result.bundle))
+        _finish(save, (True, f"Version #{version_id}: the simulation results were added."))
+
+    snap.on_done(deliver)
+    return version_id
 
 
 def diff_project_versions(store: Any, version_id_old: int, version_id_new: int) -> VersionDiff:

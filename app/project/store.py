@@ -44,6 +44,9 @@ VERSIONS_DIR = "versions"
 CACHE_DIR = "cache"
 
 _APPEND_ONLY = ("datasets", "edit_events", "notes")
+# ``version_results.outputs_json`` of a model whose result was still being simulated when the
+# version was saved; replaced by the result (same ``inputs_hash``) once it is final.
+PENDING_OUTPUTS: dict[str, Any] = {"pending": True}
 _KIND_LIST = ", ".join(f"'{k}'" for k in sorted(ev.KINDS))
 _ENTITY_LIST = ", ".join(f"'{k}'" for k in ev.EVENT_ENTITIES)
 
@@ -233,7 +236,9 @@ project.db
                        The current data = the active originals + the active edits.
       versions         saved versions: a label and the last event they include
                        (event_cursor).
-      version_results  the model results saved with each version.
+      version_results  the model results saved with each version (outputs_json
+                       {"pending": true}: still being simulated when the version was
+                       saved; filled in once the simulation of those inputs finishes).
       notes            every revision of the pricing notes (version_id empty = working
                        notes). Never changed or deleted.
 project.lock
@@ -243,14 +248,18 @@ project.lock
 versions/
     One folder per saved version, e.g. versions/0003-final-renewal/, with pretty JSON:
       manifest.json         what the version is, pyre/schema versions, model seeds and the
-                            sha256 of every input and file.
+                            sha256 of every input and of the files fixed when it was saved.
       inputs.json           the inputs the version prices (claims, exposures, contract,
                             layers).
       original_inputs.json  the untouched originals those inputs were edited from.
       edits.jsonl           the edits in effect, one JSON object per line.
       settings.json         the model assumptions.
-      results.json          the saved model results.
       notes.json            the latest note per section.
+      results.json          the saved model results (a model still being simulated when
+                            the version was saved is marked "pending" until it finishes).
+      report.html, report.xlsx  the pricing report, once every result is final.
+      results_manifest.json the sha256 of results.json and the reports, whether the
+                            results are final or pending, and the inputs they belong to.
 cache/
     Derived calculation results. Safe to delete at any time; Freyja rebuilds it.
 
@@ -766,6 +775,7 @@ class ProjectStore:
         parent_id: Optional[int] = None,
         is_final: bool = False,
         results: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        pending: Optional[Mapping[str, Mapping[str, Any]]] = None,
         notes: Sequence[NoteRecord] = (),
         created_at: Optional[str] = None,
         created_by: Optional[str] = None,
@@ -773,8 +783,10 @@ class ProjectStore:
         version_id: Optional[int] = None,
     ) -> int:
         """Insert a version row (cursor defaults to the last event), its results
-        (``{model_key: {settings, outputs, inputs_hash?, ran_at?, pyre_version?}}``) and
-        its notes, in one transaction. Returns the version id. No export folder is written
+        (``{model_key: {settings, outputs, inputs_hash?, ran_at?, pyre_version?}}``), a
+        pending row per model still being simulated (``pending``: ``{model_key: {settings,
+        inputs_hash}}``, see ``attach_results``) and its notes, in one transaction. Returns
+        the version id. No export folder is written
         (``app.project.bundle.write_version_export`` does that)."""
 
         def run(conn: sqlite3.Connection) -> int:
@@ -793,6 +805,9 @@ class ProjectStore:
             assert cur.lastrowid is not None
             vid = cur.lastrowid
             self._insert_results(conn, vid, results or {})
+            self._insert_results(conn, vid, {
+                key: {**row, "outputs": PENDING_OUTPUTS} for key, row in (pending or {}).items()
+            })
             self._insert_notes(conn, vid, notes)
             return vid
 
@@ -826,13 +841,16 @@ class ProjectStore:
         return seqs
 
     def copy_version(self, version_id: int, label: str) -> int:
-        """A new version with the same cursor, results and notes; ``parent_id`` = source."""
+        """A new version with the same cursor, results (pending ones stay pending: they are
+        attached to every version waiting for the same inputs) and notes; ``parent_id`` =
+        source."""
         source = self.version(version_id)
         return self.save_version(
             label,
             event_cursor=source.event_cursor,
             parent_id=version_id,
             results=self.version_results(version_id),
+            pending=self.pending_results().get(version_id, {}),
             notes=list(self.notes(version_id).values()),
         )
 
@@ -852,11 +870,14 @@ class ProjectStore:
         )
 
     def version_results(self, version_id: int) -> dict[str, dict[str, Any]]:
+        """The version's final results (``{model_key: {settings, outputs, inputs_hash,
+        ran_at, pyre_version}}``); pending ones are in ``pending_results``."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT model_key, settings_json, outputs_json, inputs_hash, ran_at, "
-                "pyre_version FROM version_results WHERE version_id = ? ORDER BY model_key",
-                (version_id,),
+                "pyre_version FROM version_results WHERE version_id = ? AND outputs_json != ? "
+                "ORDER BY model_key",
+                (version_id, canonical_json(PENDING_OUTPUTS)),
             ).fetchall()
         return {
             r[0]: {
@@ -868,6 +889,41 @@ class ProjectStore:
             }
             for r in rows
         }
+
+    def pending_results(self) -> dict[int, dict[str, dict[str, Any]]]:
+        """``{version_id: {model_key: {settings, inputs_hash}}}``: results still being
+        simulated when their version was saved."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version_id, model_key, settings_json, inputs_hash FROM version_results "
+                "WHERE outputs_json = ? ORDER BY version_id, model_key",
+                (canonical_json(PENDING_OUTPUTS),),
+            ).fetchall()
+        out: dict[int, dict[str, dict[str, Any]]] = {}
+        for vid, key, settings, inputs_hash in rows:
+            out.setdefault(vid, {})[key] = {"settings": json.loads(settings),
+                                            "inputs_hash": inputs_hash}
+        return out
+
+    def attach_results(
+        self, version_id: int, model_key: str, run: Mapping[str, Any], inputs_hash: str
+    ) -> bool:
+        """Replace a pending result by ``run`` (``{outputs, ran_at?, pyre_version?}``) --
+        only if it is still pending and was saved for ``inputs_hash`` (results always belong
+        to exactly the inputs they were simulated for). True when it was attached."""
+        pending = canonical_json(PENDING_OUTPUTS)
+
+        def attach(conn: sqlite3.Connection) -> bool:
+            cur = conn.execute(
+                "UPDATE version_results SET outputs_json = ?, ran_at = ?, pyre_version = ? "
+                "WHERE version_id = ? AND model_key = ? AND outputs_json = ? AND inputs_hash = ?",
+                (canonical_json(run.get("outputs", {})), run.get("ran_at") or now(),
+                 run.get("pyre_version") or __about__.__version__, version_id, model_key,
+                 pending, inputs_hash),
+            )
+            return cur.rowcount == 1
+
+        return self._write(attach)
 
     def version_state(self, version_id: int) -> ReplayState:
         return self.replay(upto=self.version(version_id).event_cursor)

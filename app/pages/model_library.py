@@ -160,14 +160,17 @@ def _project_catalog(state: WorkbenchState) -> tuple[list[VersionInfo], pd.DataF
     assert state.project is not None
     store = state.project.store
     versions = store.list_versions()
+    pending = store.pending_results()
     rows = []
     for info in versions:
         version_state = store.version_state(info.id)
+        models = [*store.version_results(info.id),
+                  *(f"{key} (simulating)" for key in pending.get(info.id, {}))]
         rows.append({
             **{col: getattr(info, col) for col in PROJECT_CATALOG_COLUMNS
                if hasattr(info, col)},
             "edits": sum(1 for e in version_state.active if e.entity != "settings"),
-            "models": ", ".join(store.version_results(info.id)),
+            "models": ", ".join(models),
             "notes": bool(store.notes(info.id)),
         })
     return versions, pd.DataFrame(rows, columns=PROJECT_CATALOG_COLUMNS)

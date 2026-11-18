@@ -299,11 +299,13 @@ class TestResultsTabAndProject(unittest.TestCase):
         state = self._project_state()
         version_id = save_project_version(state, "Quote 1")
         self.assertIsInstance(version_id, int)
-        folder = rp.save_version_report(state, version_id)
+        folder = state.project.path / state.project.store.version(version_id).export_dir
         self.assertEqual(folder.parent.name, "versions")
         self.assertIn("Pricing report", (folder / rp.REPORT_HTML).read_text(encoding="utf-8"))
         self.assertIn("ByLayerYear", load_workbook(folder / rp.REPORT_XLSX).sheetnames)
-        read_version_export(folder)  # its manifest still verifies (derived files are extra)
+        data = read_version_export(folder)  # both manifests verify, the reports included
+        self.assertEqual(sorted(data["reports"]), [rp.REPORT_HTML, rp.REPORT_XLSX])
+        self.assertEqual(data["results_manifest"]["status"], "final")
 
     def test_save_version_button_writes_the_report(self):
         state = self._project_state()

@@ -184,6 +184,10 @@ def _wire(
     tabs.append((TAB_TITLES[6], _models_page()))
     tabs.append((TAB_TITLES[7], _changes_page()))
     tabs.param.watch(_on_active, "active")
+    # A saved version's simulated results arrived (in the background): its catalog entry
+    # and the Compare picker follow.
+    state.calc.watch("catalog", lambda changed: _refresh_catalog_tabs()
+                     if "saved" in changed else None)
     return tabs, _reload_all
 
 

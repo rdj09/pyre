@@ -153,16 +153,16 @@ class TestChartWidgets(_UiCase):
 
 
 class TestResultsPageModels(_UiCase):
-    def test_save_click_with_stale_models_shows_the_refusal(self):
-        # Results are always current (spec 5.3); the only refusal left is a simulation that
-        # somehow is still updating after the save has waited for it.
+    def test_save_click_never_refuses_or_waits(self):
+        # Saving never waits for (or refuses over) a simulation still updating: the version
+        # is saved at once and its simulated results follow (tests/test_nonblocking.py).
         state = self._priced_and_saved()
         results = results_page.build_results_page(state)
-        with mock.patch.object(state.calc, "stale_models", return_value={"aggregate"}):
+        with mock.patch.object(state.calc, "stale_models", return_value={"aggregate"}), \
+                mock.patch.object(state.calc, "settle", side_effect=AssertionError("waited")):
             _find(results, "Button", "Save Version").clicks += 1
-        alerts = [a for a in results.select(pn.pane.Alert) if "still updating" in a.object]
-        self.assertTrue(alerts)
-        self.assertIn("Aggregate / simulation", alerts[0].object)
+        alerts = [a.object for a in results.select(pn.pane.Alert)]
+        self.assertTrue(any(text.startswith("Saved version #") for text in alerts), alerts)
 
     def test_run_pricing_records_the_experience_model(self):
         state = _state()

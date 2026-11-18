@@ -11,15 +11,17 @@ schema version **1** (`PRAGMA user_version = 1`). The code lives in `app/project
   project.db            SQLite: the source of truth
   project.lock          who has the project open (pid, host, user, opened_at; while open)
   versions/0003-final-renewal/
-    manifest.json       what the version is; pyre/schema versions, seeds, sha256s
+    manifest.json       what the version is; pyre/schema versions, seeds, sha256s of the
+                        files fixed when it was saved (the five below)
     inputs.json         the inputs the version prices (pyre to_dict, schema 1)
     original_inputs.json  the untouched originals those inputs derive from
     edits.jsonl         the edits in effect, one JSON object per line
     settings.json       model assumptions (defaults + changes)
-    results.json        saved model results
     notes.json          the latest note per section
-    report.html         the pricing report (self-contained page; derived, not in the manifest)
-    report.xlsx         the same report as a workbook (derived, not in the manifest)
+    results_manifest.json  sha256s of the files below, final or pending, which inputs
+    results.json        saved model results ("pending" for a model still simulating)
+    report.html         the pricing report (self-contained page), once results are final
+    report.xlsx         the same report as a workbook, once results are final
   cache/                derived calculation results; safe to delete
     calc/<k2>/<key>.json     distribution fits of the calculation graph (key = SHA-256)
     calc/<k2>/<key>.parquet  simulated ground-up losses (columns year, loss; n_years)
@@ -52,7 +54,7 @@ committed before the workbench shows it.
 | `edit_events` | `seq`, `ts`, `user`, `kind`, `entity`, `record_key`, `field`, `old_value`, `new_value`, `target_seq`, `dataset_id`, `version_id` | The change log, in `seq` order. Values are JSON text (NULL when absent). |
 | `versions` | `id`, `label`, `parent_id`, `is_final`, `created_at`, `created_by`, `event_cursor`, `pyre_version`, `export_dir` | A version is a checkpoint: the state after event `event_cursor`. `parent_id` is the version it was copied from. Only `is_final` and `export_dir` are ever updated. |
 | `notes` | `seq`, `version_id`, `section_key`, `markdown`, `edited_at`, `edited_by` | Every note revision; `version_id` NULL = the working notes. The latest row per section wins. |
-| `version_results` | `version_id`, `model_key`, `settings_json`, `outputs_json`, `inputs_hash`, `ran_at`, `pyre_version` | Results saved with a version. `inputs_hash` = SHA-256 of `{"inputs": <inputs.json>, "settings": <that model's settings>}`. |
+| `version_results` | `version_id`, `model_key`, `settings_json`, `outputs_json`, `inputs_hash`, `ran_at`, `pyre_version` | Results saved with a version. `inputs_hash` = SHA-256 of `{"inputs": <inputs.json>, "settings": <that model's settings>}`. `outputs_json` = `{"pending":true}`: the model was still being simulated when the version was saved; the row is filled in (`outputs_json`, `ran_at`, `pyre_version`) once the simulation of exactly those inputs finishes — only while it is pending and only for the same `inputs_hash` — and every other version pending with that `inputs_hash` (a copy) gets the same result. |
 
 ### Event kinds
 
@@ -93,15 +95,40 @@ original was replaced). Nothing is ever deleted.
 
 ## Version folders
 
-Written on **Save Version** (and Copy / Mark final) into a temporary sibling folder that
-is then renamed, so a crash never leaves a half-written folder. JSON files use `indent=2`,
-`sort_keys=True`, UTF-8. `manifest.json` holds `format` (`freyja-version`),
-`schema_version`, the project id and name, the version row, `pyre_version`, the model
-`seeds`, `inputs_sha256` / `original_inputs_sha256` (per input, of its canonical JSON), the
-active `datasets` (id, sha256, source) and `files_sha256` for every other file, so a reader
-can check nothing was changed. `inputs.json` / `original_inputs.json` have the same shape
-as the legacy database's snapshots: `{"schema": 1, "claims", "exposures",
-"contract_metadata", "layers"}`.
+Written on **Save Version** (and Copy / Mark final, and when late results arrive) into a
+temporary sibling folder that is then renamed, so a crash never leaves a half-written
+folder and a reader never sees old and new files mixed. JSON files use `indent=2`,
+`sort_keys=True`, UTF-8. `inputs.json` / `original_inputs.json` have the same shape as the
+legacy database's snapshots: `{"schema": 1, "claims", "exposures", "contract_metadata",
+"layers"}`.
+
+A version folder has **two manifests**, because a version is saved at once even while its
+simulation is still running and its results arrive later:
+
+- `manifest.json` covers what is fixed at Save Version. It holds `format`
+  (`freyja-version`), `schema_version`, the project id and name, the version row,
+  `pyre_version`, the model `seeds`, `inputs_sha256` / `original_inputs_sha256` (per input,
+  of its canonical JSON), the active `datasets` (id, sha256, source) and `files_sha256` of
+  `inputs.json`, `original_inputs.json`, `edits.jsonl`, `settings.json` and `notes.json`.
+  Late results never change it.
+- `results_manifest.json` covers what can come later: `format`
+  (`freyja-version-results`), `project_id`, `version_id`, `inputs_sha256` (the inputs the
+  results belong to), `status` (`final`, or `pending` while a model is still simulating),
+  `pending_models`, and `files_sha256` of `results.json` and — once every result is final —
+  `report.html` and `report.xlsx` (sha256 of the bytes). In `results.json` a pending model
+  is `{"status": "pending", "settings", "inputs_hash"}`.
+
+**Checking a version folder** (`app.project.bundle.read_version_export` does this): every
+file `manifest.json` lists must match its sha256; `results_manifest.json`'s `version_id`,
+`project_id` and `inputs_sha256` must equal `manifest.json`'s (results of other inputs are
+refused); every file it lists must match its sha256. A file that neither manifest lists is
+not part of the version. When the results arrive the folder is rewritten as a whole with a
+new results manifest (status `final`, the reports added); Mark final and Copy keep a
+folder's reports only if they still match its results manifest. If a folder could not be
+rewritten (e.g. a report open in another program), it keeps saying `pending` and is
+rewritten the next time the project is opened, from `project.db` (the source of truth).
+Folders written before results manifests existed list `results.json` in `manifest.json`
+and are still read.
 
 ## Export, import, info
 
@@ -115,7 +142,9 @@ python -m app.project import-legacy data/workbench.db <new project> [--name NAME
 An export folder holds `README.txt`, `manifest.json` (counts, dataset sha256s and the
 sha256 of every file), `meta.json`, `datasets/NNNN-<entity>.json` (pretty JSON with the
 payload and its sha256), `events.jsonl`, `versions.json`, `version_results.jsonl`,
-`notes.jsonl` and every version folder. Import reads only the files the manifest lists
+`notes.jsonl` and every version folder (without its reports: they are derived; pending
+results travel as pending rows and are completed when the imported project is opened).
+Import reads only the files the manifest lists
 (plain relative paths inside the folder; every file the project is rebuilt from must be
 listed), checks each file and every payload against its sha256 before writing anything,
 and keeps every id and `seq`, so the new project replays to exactly the same state with

@@ -258,7 +258,7 @@ class TestVersionsAndNotes(_SessionCase):
         self.assertEqual(
             sorted(p.name for p in folder.iterdir()),
             ["edits.jsonl", "inputs.json", "manifest.json", "notes.json", "original_inputs.json",
-             "results.json", "settings.json"],
+             "results.json", "results_manifest.json", "settings.json"],
         )
         self.assertEqual([p.name for p in self.session.store.versions_dir.iterdir()],
                          [folder.name])  # no temp folders left behind
@@ -277,6 +277,12 @@ class TestVersionsAndNotes(_SessionCase):
         self.assertEqual(set(manifest["inputs_sha256"]), {"claims", "exposures", "contract",
                                                           "layers"})
         self.assertEqual(manifest["version"]["label"], "Final renewal!")
+        # results.json is covered by the results manifest, which names these inputs
+        self.assertNotIn("results.json", manifest["files_sha256"])
+        late = data["results_manifest"]
+        self.assertEqual((late["status"], late["pending_models"]), ("final", []))
+        self.assertEqual(late["inputs_sha256"], manifest["inputs_sha256"])
+        self.assertEqual(set(late["files_sha256"]), {"results.json"})
         text = (folder / "inputs.json").read_text(encoding="utf-8")
         self.assertTrue(text.startswith('{\n  "claims"'))  # indent=2, sorted keys
         self.assertEqual(json.loads(text), data["inputs"])
