@@ -315,8 +315,9 @@ impl RILayer {
         self.spec().loss(gross_amount).map_err(core_err)
     }
 
-    /// Annual capacity: `aggregate_limit` if > 0, else `occurrence_limit * (1 + k)` for an
-    /// XoL-family layer with `k > 0` reinstatements, else `inf`.
+    /// Annual capacity: for an XoL-family layer with `k > 0` reinstatements,
+    /// `min(aggregate_limit, occurrence_limit * (1 + k))` (just `occurrence_limit * (1 + k)`
+    /// when `aggregate_limit` is 0); otherwise `aggregate_limit` if > 0, else `inf`.
     #[getter]
     fn aggregate_capacity(&self) -> f64 {
         self.terms().capacity()

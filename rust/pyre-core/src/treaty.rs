@@ -193,18 +193,26 @@ impl LayerTerms {
         }
     }
 
-    /// Annual capacity (step 4): `aggregate_limit` if > 0; else, for the XoL family with
-    /// reinstatements, `occurrence_limit * (1 + number_of_reinstatements)`; else unlimited
-    /// (`f64::INFINITY`) -- so the legacy `aggregate_limit = 0`, no reinstatements, is
-    /// unlimited.
+    /// Annual capacity (step 4), with `k` the effective reinstatements and
+    /// `L = occurrence_limit`:
+    ///
+    /// * `aggregate_limit > 0` and `k > 0` (XoL family): `min(aggregate_limit, L * (1 + k))`
+    ///   -- the reinstatements bound the capacity even when the aggregate limit is larger;
+    /// * `aggregate_limit > 0`, `k = 0`: `aggregate_limit`;
+    /// * `aggregate_limit = 0`, `k > 0` (XoL family): `L * (1 + k)`;
+    /// * otherwise unlimited (`f64::INFINITY`) -- so the legacy `aggregate_limit = 0`, no
+    ///   reinstatements, is unlimited.
+    ///
+    /// `k` is 0 off the XoL family, so a proportional layer or a stop loss is capped by its
+    /// aggregate limit alone.
     pub fn capacity(&self) -> f64 {
         let k = self.effective_reinstatements();
-        if self.aggregate_limit > 0.0 {
-            self.aggregate_limit
-        } else if k > 0 {
-            self.occurrence.limit * (1.0 + k as f64)
-        } else {
-            f64::INFINITY
+        let reinstated = || self.occurrence.limit * (1.0 + k as f64);
+        match (self.aggregate_limit > 0.0, k > 0) {
+            (true, true) => self.aggregate_limit.min(reinstated()),
+            (true, false) => self.aggregate_limit,
+            (false, true) => reinstated(),
+            (false, false) => f64::INFINITY,
         }
     }
 
@@ -456,6 +464,78 @@ mod tests {
         let (c, f) = t.apply_year(&[100.0, 100.0, 50.0]).unwrap();
         assert_eq!(c, 150.0);
         assert!(close(f, 1.5));
+    }
+
+    #[test]
+    fn reinstatements_cap_an_aggregate_limit_above_them() {
+        // 100 xs 50, 1 reinstatement at 100%, AL 500: capacity = min(500, 100 * (1 + 1))
+        // = 200 (before: the AL alone, 500).
+        let t = LayerTerms::new(
+            spec(ContractType::ExcessOfLoss, 50.0, 100.0),
+            0.0,
+            500.0,
+            1,
+            &[(1, 1.0)],
+        );
+        assert_eq!(t.capacity(), 200.0);
+        // Losses 200, 200, 200, 200: r = 100 x 4 -> R = 400 -> C = min(400, 200) = 200
+        // (the AL alone would give 400); f = 1.0 * min(200, 100)/100 = 1.0.
+        assert_eq!(t.apply_year(&[200.0; 4]), Ok((200.0, 1.0)));
+        // Below the cap nothing changes: losses 150, 120 -> R = 100 + 70 = 170 -> C = 170;
+        // f = 1.0 * 100/100 = 1.0.
+        assert_eq!(t.apply_year(&[150.0, 120.0]), Ok((170.0, 1.0)));
+        // With an AAD of 30: R = 400 -> max(400 - 30, 0) = 370 -> min(370, 200) = 200.
+        let aad = LayerTerms::new(
+            spec(ContractType::ExcessOfLoss, 50.0, 100.0),
+            30.0,
+            500.0,
+            1,
+            &[(1, 1.0)],
+        );
+        assert_eq!(aad.apply_year(&[200.0; 4]), Ok((200.0, 1.0)));
+        // AL exactly (1 + k) L, and AL just below it: the smaller of the two.
+        let equal = LayerTerms::new(
+            spec(ContractType::ExcessOfLoss, 50.0, 100.0),
+            0.0,
+            200.0,
+            1,
+            &[],
+        );
+        assert_eq!(equal.capacity(), 200.0);
+        let below = LayerTerms::new(
+            spec(ContractType::ExcessOfLoss, 50.0, 100.0),
+            0.0,
+            199.0,
+            1,
+            &[],
+        );
+        assert_eq!(below.capacity(), 199.0);
+        // Franchise 200 attachment, 300 limit, 2 reinstatements, AL 1,000:
+        // capacity = min(1,000, 300 * 3) = 900. Losses 400 x 4: r = 300 x 4 = 1,200 -> 900.
+        let franchise = LayerTerms::new(
+            spec(ContractType::FranchiseDeductible, 200.0, 300.0),
+            0.0,
+            1_000.0,
+            2,
+            &[],
+        );
+        assert_eq!(franchise.capacity(), 900.0);
+        assert_eq!(franchise.apply_year(&[400.0; 4]), Ok((900.0, 0.0)));
+        // Off the XoL family the reinstatements are ignored: the AL alone.
+        let stop_loss = LayerTerms::new(
+            spec(ContractType::AggregateStopLoss, 0.0, 100.0),
+            0.0,
+            5_000.0,
+            1,
+            &[],
+        );
+        assert_eq!(stop_loss.capacity(), 5_000.0);
+        let mut qs_spec = spec(ContractType::QuotaShare, 0.0, 100.0);
+        qs_spec.cession = 0.5;
+        assert_eq!(
+            LayerTerms::new(qs_spec, 0.0, 5_000.0, 1, &[]).capacity(),
+            5_000.0
+        );
     }
 
     #[test]

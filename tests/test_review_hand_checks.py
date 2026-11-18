@@ -80,8 +80,9 @@ def _ground_up(years):
     return GroundUpLosses(offsets, losses)
 
 
-def _experience_rows(layer, years):
-    """``summarize_by_layer_year`` with year ``i``'s losses as claims of FIRST_YEAR + i."""
+def _experience_data(layer, years, exposure=10 * M):
+    """Year ``i``'s losses as claims of FIRST_YEAR + i (one development period, 12 months)
+    and an exposure of ``exposure`` earned in each year."""
     claims = []
     for i, year in enumerate(years):
         for j, loss in enumerate(year):
@@ -96,11 +97,16 @@ def _experience_rows(layer, years):
             ExposureMetaData(exposure_id=f"E{i}", exposure_name=str(i),
                              exposure_period_start=date(FIRST_YEAR + i, 1, 1),
                              exposure_period_end=date(FIRST_YEAR + i, 12, 31), currency="USD"),
-            ExposureValues(exposure_value=10 * M, attachment_point=0.0, limit=1e12),
+            ExposureValues(exposure_value=exposure, attachment_point=0.0, limit=1e12),
         )
         for i in range(len(years))
     ]
-    data = ExperienceModelData(Claims(claims), Exposures(exposures), _contract([layer]))
+    return ExperienceModelData(Claims(claims), Exposures(exposures), _contract([layer]))
+
+
+def _experience_rows(layer, years):
+    """``summarize_by_layer_year`` with year ``i``'s losses as claims of FIRST_YEAR + i."""
+    data = _experience_data(layer, years)
     return {row["modelling_year"] - FIRST_YEAR: row for row in summarize_by_layer_year(data)}
 
 
@@ -158,6 +164,53 @@ class TestXolWithAggregateDeductibleAndLimit(_Case):
             ModellingAssumptions(cost_of_capital=0.0, required_rate_of_return=0.0),
         )
         self.assert_close(sim.loss_cost()[7], 3.7 * M / 6)
+
+
+class TestReinstatementsCapTheAggregateLimit(_Case):
+    """1m xs 1m, k = 1 at 100%, AL 5m: the reinstatements bound the capacity,
+    capacity = min(AL, L (1 + k)) = min(5m, 2m) = 2m (the AL alone would allow 5m).
+    f = 1.0 x min(C, L)/L."""
+
+    YEARS = (
+        [3 * M, 3 * M, 3 * M],  # r = 1m x 3          R = 3m   -> C = 2m (AL alone: 3m) f = 1
+        [1.5 * M],              # r = 0.5m            R = 0.5m -> C = 0.5m           f = 0.5
+        [2 * M, 1.4 * M],       # r = 1m, 0.4m        R = 1.4m -> C = 1.4m           f = 1
+        [],                     # nothing             C = 0                          f = 0
+        [5 * M] * 5,            # r = 1m x 5          R = 5m   -> C = 2m (AL alone: 5m) f = 1
+    )
+    CEDED = [2 * M, 0.5 * M, 1.4 * M, 0.0, 2 * M]
+    FACTORS = [1.0, 0.5, 1.0, 0.0, 1.0]
+
+    def test_capacity_and_every_path(self):
+        layer = _layer(al=5 * M, k=1, rates={1: 1.0})
+        self.assertEqual(layer.aggregate_capacity, 2 * M)
+        self.check_all_paths(layer, self.YEARS, self.CEDED, self.FACTORS)
+        # loss cost = (2 + 0.5 + 1.4 + 0 + 2) m / 5 = 5.9m / 5 = 1.18m; E[f] = 3.5 / 5 = 0.7.
+        sim = Simulation.from_ground_up(
+            _ground_up(self.YEARS), _contract([layer]),
+            ModellingAssumptions(cost_of_capital=0.0, required_rate_of_return=0.0),
+        )
+        self.assert_close(sim.loss_cost()[7], 1.18 * M)
+        self.assert_close(sim.reinstatement_premium_factor()[7], 0.7)
+
+    def test_other_combinations(self):
+        # AL below L (1 + k) is unchanged: min(1.5m, 2m) = 1.5m. AL only (k = 0): AL. k only
+        # (AL = 0): L (1 + k). Two reinstatements, AL 10m: min(10m, 3m) = 3m.
+        self.assertEqual(_layer(al=1.5 * M, k=1).aggregate_capacity, 1.5 * M)
+        self.assertEqual(_layer(al=5 * M).aggregate_capacity, 5 * M)
+        self.assertEqual(_layer(k=1).aggregate_capacity, 2 * M)
+        self.assertEqual(_layer(al=10 * M, k=2).aggregate_capacity, 3 * M)
+        # Franchise 1m attachment, 1m limit, k = 1, AL 5m: min(5m, 2m) = 2m.
+        self.assertEqual(
+            _layer(ContractType.FRANCHISE_DEDUCTIBLE, al=5 * M, k=1).aggregate_capacity, 2 * M
+        )
+        # Off the XoL family the reinstatements are ignored: the AL alone.
+        self.assertEqual(
+            _layer(ContractType.AGGREGATE_STOP_LOSS, al=5 * M, k=1).aggregate_capacity, 5 * M
+        )
+        self.assertEqual(
+            _layer(ContractType.QUOTA_SHARE, 0.0, M, al=5 * M, k=1).aggregate_capacity, 5 * M
+        )
 
 
 class TestTwoReinstatements(_Case):

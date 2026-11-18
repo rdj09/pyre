@@ -6,7 +6,7 @@ never raises on thin data (failures become human-readable notes).
 
 from __future__ import annotations
 
-from math import exp
+from math import exp, isinf
 from typing import Any
 
 import pandas as pd
@@ -187,10 +187,15 @@ def cdf_frame(claims) -> pd.DataFrame:
 
 
 def layer_capacity(layer) -> float:
-    """Annual capacity: the aggregate limit, else the occurrence limit times reinstatements + 1."""
-    if layer.aggregate_limit > 0:
-        return float(layer.aggregate_limit)
-    return float(layer.occurrence_limit) * (1 + int(layer.number_of_reinstatements))
+    """Annual capacity the erosion chart measures against: the engine's
+    ``RILayer.aggregate_capacity`` (spec section 4.2 step 4, e.g. ``min(aggregate_limit,
+    occurrence_limit * (1 + k))`` for an XoL layer with both), so the chart caps where
+    pricing caps. An unlimited layer (legacy 0/0 terms) has no capacity to erode; it is
+    drawn against one occurrence limit instead."""
+    capacity = float(layer.aggregate_capacity)
+    if isinf(capacity):
+        return float(layer.occurrence_limit)
+    return capacity
 
 
 def layer_erosion_frame(by_layer_year: pd.DataFrame, layers) -> pd.DataFrame:

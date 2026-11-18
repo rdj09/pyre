@@ -30,10 +30,21 @@ For each year (each simulated year in `Simulation`, each modelling year in
 2. `AGGREGATE_STOP_LOSS`: the annual ground-up sum `S = Σ x_i`, then
    `C = min(max(S − aggregate_attachment, 0), cap)`. The occurrence terms are ignored.
 3. Every other type: `R = Σ r_i`, then `C = min(max(R − aggregate_attachment, 0), cap)`.
-4. `cap = aggregate_limit` if it is > 0; otherwise `occurrence_limit × (1 + number_of_reinstatements)`
-   for an `EXCESS_OF_LOSS` or `FRANCHISE_DEDUCTIBLE` layer with reinstatements;
-   otherwise unlimited. So the legacy `aggregate_limit = 0` with no reinstatements
-   stays unlimited, and default terms give exactly the old numbers.
+4. The annual capacity `cap`, with `L = occurrence_limit` and `k = number_of_reinstatements`
+   (counted only for an `EXCESS_OF_LOSS` or `FRANCHISE_DEDUCTIBLE` layer; `k = 0` for every
+   other type):
+
+   | `aggregate_limit` | `k` | `cap` |
+   |---|---|---|
+   | > 0 | > 0 | `min(aggregate_limit, L × (1 + k))` |
+   | > 0 | 0 | `aggregate_limit` |
+   | 0 | > 0 | `L × (1 + k)` |
+   | 0 | 0 | unlimited |
+
+   The reinstatements bound the capacity even when the aggregate limit is larger: 1m xs 1m
+   with one reinstatement and an aggregate limit of 5m can pay at most 2m a year. So the
+   legacy `aggregate_limit = 0` with no reinstatements stays unlimited, and default terms
+   give exactly the old numbers.
 5. Reinstatement premium factor, pro rata as to amount (not time), with
    `L = occurrence_limit`, `k = number_of_reinstatements` and
    `rate_j = reinstatement_cost[j]` (a missing `j` is a free reinstatement):
@@ -48,7 +59,7 @@ For each year (each simulated year in `Simulation`, each modelling year in
 
 | Member | Returns |
 |---|---|
-| `aggregate_capacity` | `cap` from step 4 (`inf` when unlimited) |
+| `aggregate_capacity` | `cap` from step 4 (`inf` when unlimited); the workbench's layer-erosion chart measures against it too |
 | `annual_ceded(recoveries_total, ground_up_total)` | `C` from steps 2–3 (uses `ground_up_total` for a stop loss, `recoveries_total` otherwise) |
 | `reinstatement_premium_factor(annual_ceded)` | `f` from step 5 |
 
