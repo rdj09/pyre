@@ -221,6 +221,26 @@ class TestImportLegacyEdges(unittest.TestCase):
         conn.close()
         self.assertNotIn("pricing_view_state", tables)
 
+    def test_a_temp_copy_that_cannot_be_deleted_does_not_fail_the_import(self):
+        """Review: on Windows the private copy may still be held open (a scanner) when the
+        import deletes it; the project is already created, so that must not be an error."""
+        import tempfile
+        from unittest import mock
+
+        legacy = self.tmp / "wb.db"
+        _legacy_db(legacy)
+        real = tempfile.TemporaryDirectory._rmtree
+
+        def held_open(cls, name, ignore_errors=False, **kwargs):
+            if not ignore_errors:
+                raise PermissionError(32, "The process cannot access the file", name)
+            return real(name, ignore_errors=True, **kwargs)
+
+        with mock.patch.object(tempfile.TemporaryDirectory, "_rmtree", classmethod(held_open)):
+            report = import_legacy_db(legacy, self.tmp / "p")
+        self.assertEqual(len(report.versions), 4)
+        self.assertTrue(report.project_path.is_dir())
+
     def test_cli(self):
         legacy = self.tmp / "wb.db"
         _legacy_db(legacy)

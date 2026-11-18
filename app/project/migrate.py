@@ -72,7 +72,10 @@ def import_legacy_db(
     source = Path(path)
     if not source.is_file():
         raise ProjectError(f"{source} does not exist")
-    with tempfile.TemporaryDirectory(prefix="freyja-legacy-") as tmp:
+    # The copy is only scratch: failing to delete it (on Windows a scanner or indexer may
+    # still hold the just-closed file) must not turn a finished import -- the project
+    # already exists -- into an error that a retry then refuses ("already exists").
+    with tempfile.TemporaryDirectory(prefix="freyja-legacy-", ignore_cleanup_errors=True) as tmp:
         return _import_copy(_private_copy(source, Path(tmp)), project_dir, name)
 
 
