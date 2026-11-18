@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 import pandas as pd
 
 from app.calc.cache import CACHE_SUBDIR, DiskCache
-from app.calc.graph import Memo
+from app.calc.graph import GraphError, Memo
 from app.calc.pricing_graph import (
     MODEL_NODES,
     NotReady,
@@ -540,7 +540,10 @@ class LiveCalc:
                                            "change", "change_pct", "status"])
 
     def has_edits(self) -> bool:
-        """True when the current and original inputs differ (the comparison is non-trivial)."""
+        """True when the current and original inputs differ (the comparison is non-trivial).
+
+        ``False`` while an input has not been set yet (nothing to compare); any other
+        failure is logged and also reads as ``False``."""
         cur, orig = self.current.graph, self.original.graph
         names = ["claims", "exposures", "contract", "layer_order",
                  *(n for n in cur.names if n.startswith("layer["))]
@@ -549,7 +552,10 @@ class LiveCalc:
                 set(n for n in orig.names if n.startswith("layer["))
                 != set(n for n in cur.names if n.startswith("layer["))
             )
+        except GraphError:  # an input not set yet: there is nothing to compare
+            return False
         except Exception:
+            log.exception("could not compare the current and original inputs")
             return False
 
     def report(self) -> dict[str, Any]:
