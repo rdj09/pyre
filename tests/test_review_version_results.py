@@ -151,3 +151,52 @@ class TestAFallbackExportIsNamedProvisional(_SlowCase):
         html = final.callback().getvalue().decode("utf-8")
         self.assertIn('content="final"', html)
         self.assertTrue(final.filename.endswith("pricing-report.html"), final.filename)
+
+
+class TestADeliveryThatFails(_SlowCase):
+    """Whatever goes wrong while attaching the late results, the save ends with a message:
+    the results tab never says "results follow" for a delivery that already gave up."""
+
+    def test_the_project_database_is_busy(self):
+        import sqlite3
+        from unittest import mock
+
+        vid = save_project_version(self.state, "Quote 1")
+        store = self.state.project.store
+        busy = sqlite3.OperationalError("database is locked")
+        with mock.patch.object(type(store), "attach_results", side_effect=busy):
+            self._finish()
+        record = self.state.version_saves[vid]
+        self.assertTrue(record.done, "still 'results follow' after the delivery gave up")
+        self.assertFalse(record.ok)
+        self.assertIn("database is locked", record.message)
+        self.assertIn("aggregate", store.pending_results()[vid])  # resumed on next open
+
+    def test_a_legacy_version_deleted_while_simulating(self):
+        from unittest import mock
+
+        from app import db
+        from app.calc.live import LiveCalc
+        from app.pages import results as results_page
+        from app.state import WorkbenchState
+        from tests.calc_data import demo_inputs
+        from tests.test_nonblocking import N_SIMS, SEED
+
+        legacy = self.tmp / "wb.db"
+        db.init_db(legacy)
+        claims, exposures, meta, layers = demo_inputs()
+        state = WorkbenchState(calc=LiveCalc(self.worker, debounce=0.0))
+        self.addCleanup(state.calc.close)
+        state.contract_metadata, state.layers = meta, list(layers)
+        state.set_loaded_data(claims=claims, exposures=exposures)
+        state.settings_for("aggregate").update(n_simulations=N_SIMS, random_seed=SEED)
+        state.recalculate()
+        state.calc.poll()
+        with mock.patch.object(results_page, "DB_PATH", legacy):
+            vid = results_page._save_current(state, "legacy")
+        db.delete_version(legacy, vid)  # Saved Models -> Delete, before the results arrive
+        self._finish(state)
+        record = state.version_saves[vid]
+        self.assertTrue(record.done, "still 'results follow' for a deleted version")
+        self.assertFalse(record.ok)
+        self.assertEqual(db.load_model_runs(legacy, vid), {})

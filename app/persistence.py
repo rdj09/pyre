@@ -237,7 +237,14 @@ def _deliverer(
     session: "ProjectSession", version_id: int, save: VersionSave
 ) -> Callable[[Snapshot], None]:
     def deliver(done: Snapshot) -> None:
-        _finish(save, deliver_version_results(session, version_id, done))
+        try:
+            outcome = deliver_version_results(session, version_id, done)
+        except Exception as exc:  # e.g. the database is busy: retried on the next open
+            log.exception("results of version %s not attached", version_id)
+            outcome = (False, f"Version #{version_id}: its results could not be attached "
+                              f"({type(exc).__name__}: {exc}); they stay pending and are "
+                              "retried when the project is next opened.")
+        _finish(save, outcome)
 
     return deliver
 
@@ -266,10 +273,16 @@ def legacy_save_runs(
             _finish(save, (False, f"Version #{version_id}: the simulation failed "
                                   f"({done.error}); its simulation results were not saved."))
             return
-        runs, _ = snapshot_runs(done)
-        save_model_runs(db_path, version_id, runs)
-        if done.result.bundle is not None:
-            save_chart_cache(db_path, version_id, bundle_to_payloads(done.result.bundle))
+        try:
+            runs, _ = snapshot_runs(done)
+            save_model_runs(db_path, version_id, runs)
+            if done.result.bundle is not None:
+                save_chart_cache(db_path, version_id, bundle_to_payloads(done.result.bundle))
+        except Exception as exc:  # e.g. the version was deleted meanwhile
+            log.exception("results of legacy version %s not saved", version_id)
+            _finish(save, (False, f"Version #{version_id}: its simulation results could not "
+                                  f"be saved ({type(exc).__name__}: {exc})."))
+            return
         _finish(save, (True, f"Version #{version_id}: the simulation results were added."))
 
     snap.on_done(deliver)
