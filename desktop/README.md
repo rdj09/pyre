@@ -36,6 +36,8 @@ the repository root:
 powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1
 ```
 
+Or just double-click `desktop\build_and_install.cmd`: it runs the script with `-Install -SkipTests` and logs the steps to `dist\build-log.txt`.
+
 Add `-Install` to also copy the app to `%LOCALAPPDATA%\Programs\Freyja` (or
 `-InstallDir <folder>`) and put a **Freyja** shortcut with the Freyja icon on the Desktop and
 in the Start menu — double-click it to start the app. Close Freyja before reinstalling.
