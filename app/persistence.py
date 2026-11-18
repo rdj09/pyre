@@ -146,9 +146,14 @@ def deliver_version_results(
     session: "ProjectSession", version_id: int, snap: Snapshot
 ) -> tuple[bool, str]:
     """Attach a finished snapshot's results to ``version_id`` -- and to every other version
-    waiting for the same results (a copy, same ``inputs_hash``) -- then rewrite those
-    versions' folders with ``results.json``, the reports and the results manifest.
-    Returns ``(ok, message)``."""
+    waiting for the same results (a copy: the same event cursor, so the same inputs and
+    every setting, and the same ``inputs_hash``) -- then rewrite those versions' folders
+    with ``results.json``, the reports and the results manifest. Returns ``(ok, message)``.
+
+    ``inputs_hash`` alone does not identify a simulated result: it covers the data and the
+    model's own settings, while the simulation also depends on others (the burn-cost claim
+    trend is the pricing trend the fits use). Two versions saved while simulating with only
+    such a setting changed in between have equal hashes and different results."""
     store = session.store
     if snap.error is not None:
         return False, (f"Version #{version_id}: the simulation failed ({snap.error}); its "
@@ -156,14 +161,17 @@ def deliver_version_results(
     assert snap.result is not None
     outputs = snap.result.outputs.get("current", {})
     waiting = store.pending_results()
+    cursor = store.version(version_id).event_cursor
+    same_state = {vid for vid in waiting
+                  if vid == version_id or store.version(vid).event_cursor == cursor}
     targets = {version_id}
     for model, row in waiting.get(version_id, {}).items():
         output = outputs.get(model)
         if output is None:
             continue
         run = {"outputs": output.to_dict()}
-        for vid, rows in waiting.items():
-            other = rows.get(model)
+        for vid in sorted(same_state):
+            other = waiting[vid].get(model)
             if other is not None and other["inputs_hash"] == row["inputs_hash"]:
                 if store.attach_results(vid, model, run, row["inputs_hash"]):
                     targets.add(vid)
