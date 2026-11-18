@@ -228,6 +228,29 @@ class TestDefaultTermsUnchanged(_Case):
                             _by_year([0.105, 0.25, 0.0]))
 
 
+class TestReinstatementCapThenDevelopment(_Case):
+    """Review: 1m xs 1m, k = 1 at 100%, AL 5m -> capacity min(5m, 1m x 2) = 2m (decision 2)
+    applied to the reported loss, then developed (decision 1)."""
+
+    YEARS = (
+        [3 * M, 3 * M, 3 * M],  # r = 1m x 3   R = 3m   -> C = 2m (the AL alone: 3m)
+        [1.5 * M, 2.5 * M],     # r = 0.5m, 1m R = 1.5m -> C = 1.5m
+    )
+    DEV = [1.5, 2.0]
+
+    def test_cap_binds_then_development_lifts_above_it(self):
+        layer = _layer(al=5 * M, k=1, rates={1: 1.0})
+        data = _experience_data(layer, self.YEARS)
+        self.assert_reported_matches_experience_rating(data, layer, [2 * M, 1.5 * M])
+        burn = self.burn(data, layer, ProjectionMethods.CHAINLADDER, self.DEV)
+        self.assert_by_year(burn, _by_year([2 * M * 1.5 / E,     # U = 3m  -> 0.3
+                                            1.5 * M * 2.0 / E]))  # U = 3m  -> 0.3
+        # BF, a priori 0.1: U = C + (1 - 1/d) x 1m = 2m + 1/3 m; 1.5m + 0.5m.
+        self.assert_by_year(
+            self.burn(data, layer, ProjectionMethods.BF, self.DEV, a_priori=0.1),
+            _by_year([(2 * M + M / 3) / E, 2 * M / E]))
+
+
 class TestDefaultTermsKeepANegativeYear(_Case):
     """Review: a quota share (50%) of claims already in excess of their deductible may report
     a negative year (net recoveries). Default terms must give the burn cost of d593910 --

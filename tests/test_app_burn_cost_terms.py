@@ -139,6 +139,21 @@ class TestWorkbenchBurnCostTerms(unittest.TestCase):
         self.assertEqual(list(by_year["latest_incurred_after_terms"]),
                          list(by_year["latest_incurred"]))
 
+    def test_reinstatements_cap_the_aggregate_limit(self):
+        # Review: 750k xs 250k, 1 reinstatement at 100%, AL 5m: capacity = min(5m, 750k x 2)
+        # = 1.5m on both workbench paths, then developed (2016: R = 4.90m -> 1.5m, x 1.2).
+        cap = 1.5 * M
+        xl = _with(layer(1, 250e3, 750e3), aggregate_limit=5 * M, number_of_reinstatements=1,
+                   reinstatement_cost={1: 1.0})
+        self.assertEqual(xl.aggregate_capacity, cap)
+        out, trended = self._both_paths([xl, layer(3, 5e6, 10e6)], 1)
+        self.assert_equals_engine(out.frames["by_year"], trended, 1)
+        by_year = out.frames["by_year"].set_index("modelling_year")
+        for year, r in by_year["latest_incurred"].items():
+            self.assertEqual(by_year.loc[year, "latest_incurred_after_terms"], min(r, cap))
+        self.assertEqual(by_year.loc[2016, "latest_incurred_after_terms"], cap)
+        self.assertAlmostEqual(by_year.loc[2016, "ultimate"], cap * 1.2, places=6)
+
     def test_graph_recomputes_the_burn_cost_on_an_aggregate_term(self):
         layers = _layers(terms=False)
         pg = PricingGraph()
