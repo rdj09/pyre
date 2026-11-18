@@ -515,7 +515,7 @@ class BurnCostModel:
         3. burn cost = projected ultimate / earned exposure.
 
         Cape Cod (Stanard-Buhlmann, :func:`cape_cod_method`): one ELR for every year,
-        ``ELR = sum C_j / sum P_j / LDF_j`` over the years with claims and a positive earned
+        ``ELR = sum C_j / sum (P_j / LDF_j)`` over the years with claims and a positive earned
         exposure (C_j post-terms, P_j earned; both already trended to the projection level by
         :class:`ExperienceModelData`, so T_j = 1), and ``ultimate_i = C_i + ELR x P_i x
         (1 - 1/LDF_i)``. Those years' ultimates add up to ``ELR x sum P_i``. The generalised

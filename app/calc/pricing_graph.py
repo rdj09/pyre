@@ -448,7 +448,7 @@ class PricingGraph:
         # version 2: the layer's annual terms (and, for a stop loss, the ground-up totals)
         # are applied to each year's reported loss before development -- results of the
         # per-occurrence-only burn cost must not be reused.
-        # version 3: Cape Cod uses the Stanard-Buhlmann ELR (sum C / sum P / LDF) -- results
+        # version 3: Cape Cod uses the Stanard-Buhlmann ELR (sum C / sum P/LDF) -- results
         # of the old, unit-mixing prior must not be reused.
         g.node(layer_node("burn_cost", lid), _burn_cost(lid),
                [layer_node("layer_aggregates", lid), "exposure_aggregates", "years",
