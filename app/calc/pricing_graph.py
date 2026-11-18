@@ -18,6 +18,10 @@ so a node's value equals what ``run_model`` gives for the same inputs.
              └─ exposure_rating[L] ── model[exposure]                │
     ground_up_sims + layer[L] ── ceded_sims[L] ── sim_results[L] ── programme_results
 
+``by_layer_year[L]`` and ``burn_cost[L]`` also read ``layer[L]`` (its annual terms) and
+``ground_up_aggregates`` (what a stop loss attaches to); burn cost applies the terms to each
+year's reported loss before development.
+
 ``trend`` (from the burn-cost settings' claim/exposure trend) is the pricing trend: every
 experience-based node (by layer-year, burn cost, fits, simulation) uses the trended data;
 the triangles and the development pattern use the untrended claims. Selectors over the
@@ -309,10 +313,12 @@ def _burn_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _burn_cost(layer_id: int) -> Callable[..., ModelOutput]:
-    def run(layer_agg, exposure_agg, years, pattern, trend, tri, settings) -> ModelOutput:
+    def run(layer_agg, exposure_agg, years, pattern, trend, tri, settings, layer,
+            ground_up_agg) -> ModelOutput:
         return burn_cost_output(
             settings, layer_id, years["exposure"], layer_agg, exposure_agg, pattern[0],
             pattern[1], trend.claim_multiplier, trend.exposure_multiplier, tri,
+            layer=layer, ground_up_agg=ground_up_agg,
         )
 
     return run
@@ -439,9 +445,13 @@ class PricingGraph:
         g.node(layer_node("by_layer_year", lid), _by_layer_year,
                [layer_node("layer_aggregates", lid), layer, "exposure_aggregates",
                 "ground_up_aggregates"])
+        # version 2: the layer's annual terms (and, for a stop loss, the ground-up totals)
+        # are applied to each year's reported loss before development -- results of the
+        # per-occurrence-only burn cost must not be reused.
         g.node(layer_node("burn_cost", lid), _burn_cost(lid),
                [layer_node("layer_aggregates", lid), "exposure_aggregates", "years",
-                "dev_pattern", "trend", "triangle_incurred", "burn_settings"])
+                "dev_pattern", "trend", "triangle_incurred", "burn_settings", layer,
+                "ground_up_aggregates"], version="2")
         g.node(layer_node("ceded_sims", lid), _ceded_sims,
                ["ground_up_sims", "contract", layer, "assumptions"], weight=_sims_weight)
         g.node(layer_node("sim_results", lid), layer_simulation_result,
