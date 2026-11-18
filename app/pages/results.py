@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import pandas as pd
 import panel as pn
@@ -325,9 +325,11 @@ def build_results_page(
         visible=state.results is not None,
     )
 
-    def _report(render: Callable[..., io.BytesIO], provisional: bool) -> io.BytesIO:
+    def _report(render: Callable[..., io.BytesIO], provisional: bool,
+                button: Any, extension: str) -> io.BytesIO:
         # The pricing report (app.report): one self-contained HTML page or a workbook. Never
-        # waits: the final report, or (provisional) the years simulated so far.
+        # waits: the final report, or (provisional) the years simulated so far. The file
+        # name says which it is (FileDownload reads ``filename`` after this callback).
         try:
             try:
                 report = report_now(state, provisional=provisional)
@@ -343,17 +345,20 @@ def build_results_page(
         except ReportNotReady as exc:
             status.param.update(object=f"Nothing to report yet: {exc}.", alert_type="warning")
             return io.BytesIO()
+        button.filename = report_filename(state, extension,
+                                          provisional=report.provisional is not None)
         return render(report)
 
     def _download(fmt: str, render: Callable[..., io.BytesIO], provisional: bool):
         extension = "html" if fmt == "HTML" else "xlsx"
-        return pn.widgets.FileDownload(
+        button = pn.widgets.FileDownload(
             label=f"Export now (provisional): {fmt}" if provisional else f"Export report ({fmt})",
             filename=report_filename(state, extension, provisional=provisional),
-            callback=lambda: _report(render, provisional),
             button_type="default",
             visible=state.results is not None and not provisional,
         )
+        button.callback = lambda: _report(render, provisional, button, extension)
+        return button
 
     report_html_button = _download("HTML", html_bytes, False)
     report_excel_button = _download("Excel", excel_bytes, False)
