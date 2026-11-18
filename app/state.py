@@ -21,7 +21,7 @@ from app.audit import EditRecord
 from app.calc.live import LiveCalc
 from app.chart_cache import ChartBundle, build_bundle
 from app.frames import claims_to_frame, exposures_to_frame
-from app.models_service import DEFAULT_SETTINGS, ModelOutput
+from app.models_service import DEFAULT_SETTINGS, ModelOutput, validate_settings
 from app.notes import NoteRecord
 from app.service import PricingResults
 
@@ -166,6 +166,7 @@ class WorkbenchState:
     def update_model_settings(self, model_key: str, values: Mapping[str, Any]) -> None:
         """Change a model's settings (committed as ``setting`` events in project mode)."""
         if self.project is None:
+            values = validate_settings(model_key, values)  # as ProjectSession does
             settings = self.settings_for(model_key)
             changed = any(settings.get(k) != v for k, v in values.items())
             settings.update(values)

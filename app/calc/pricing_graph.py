@@ -450,10 +450,13 @@ class PricingGraph:
         # per-occurrence-only burn cost must not be reused.
         # version 3: Cape Cod uses the Stanard-Buhlmann ELR (sum C / sum P/LDF) -- results
         # of the old, unit-mixing prior must not be reused.
+        # version 4: the Cape Cod ELR and the weighted burn cost each sum over their own
+        # selected years (cape_cod_excluded_years / weighted_excluded_years); by_year gains
+        # in_cape_cod_elr, in_weighted_burn_cost and cape_cod_elr, the headline cape_cod_elr.
         g.node(layer_node("burn_cost", lid), _burn_cost(lid),
                [layer_node("layer_aggregates", lid), "exposure_aggregates", "years",
                 "dev_pattern", "trend", "triangle_incurred", "burn_settings", layer,
-                "ground_up_aggregates"], version="3")
+                "ground_up_aggregates"], version="4")
         g.node(layer_node("ceded_sims", lid), _ceded_sims,
                ["ground_up_sims", "contract", layer, "assumptions"], weight=_sims_weight)
         g.node(layer_node("sim_results", lid), layer_simulation_result,

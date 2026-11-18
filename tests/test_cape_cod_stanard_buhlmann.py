@@ -352,7 +352,10 @@ class TestWorkbenchUsesTheElr(_Case):
         settings = effective_settings(self.SETTINGS)["burn_cost"]
         data = ExperienceModelData(claims, exposures, RIContract(meta, layers))
         out = run_model("burn_cost", settings, data)
-        self.assertEqual(out.notes, [])
+        # The notes name the years each figure uses (every year by default).
+        self.assertEqual(out.notes, ["Cape Cod ELR 0.2012 from 2022, 2023.",
+                                     "Weighted burn cost over 2022, 2023."])
+        self.assert_close(out.headline["cape_cod_elr"], self.ELR)
         self.check(out.frames["by_year"])
         # weighted burn cost = (0.175 + 267,596.57 / 1.2m) / 2 = (0.175 + 0.2229971) / 2.
         self.assert_close(out.headline["weighted_burn_cost"],
@@ -365,8 +368,9 @@ class TestWorkbenchUsesTheElr(_Case):
         pd.testing.assert_frame_equal(node.frames["by_year"], out.frames["by_year"],
                                       check_exact=True)
         self.assertEqual(pg.model_output("burn_cost").headline, out.headline)
-        # Version 3: cached results of the old Cape Cod formula are not reused.
-        self.assertEqual(pg.graph.spec("burn_cost[1]").version, "3")
+        # Version 3: cached results of the old Cape Cod formula are not reused; version 4:
+        # nor those from before the Cape Cod / weighted year selections.
+        self.assertEqual(pg.graph.spec("burn_cost[1]").version, "4")
 
 
 if __name__ == "__main__":

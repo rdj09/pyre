@@ -18,6 +18,7 @@ import panel as pn
 
 from app.chart_cache import CHART_REGISTRY, GROUPS, ChartBundle
 from app.diagnostics import PALETTE
+from app.models_service import weighted_burn_cost
 from app.pages.notes import build_notes_editor
 from app.state import WorkbenchState
 
@@ -396,8 +397,8 @@ def _burn_cost(bundle: ChartBundle):
         x="modelling_year", y="burn_cost", color=PALETTE[0], title=_title("layer.burn_cost"),
         **CHART,
     )
-    if burn["weight"].sum() > 0:
-        weighted = (burn["burn_cost"] * burn["weight"]).sum() / burn["weight"].sum()
+    weighted = weighted_burn_cost(burn)  # over the years in the weighted burn cost only
+    if weighted is not None:
         plot = plot * hv.HLine(weighted).opts(color=PALETTE[1], line_dash="dashed")
     return plot
 

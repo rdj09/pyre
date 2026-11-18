@@ -24,6 +24,7 @@ from app.audit import (
     apply_layer_edit,
     to_jsonable,
 )
+from app.models_service import validate_settings
 from app.notes import NoteRecord
 from app.project import events as ev
 from app.project.events import CONTRACT_KEY, Dataset, Event, ReplayError, ReplayState
@@ -370,7 +371,13 @@ class ProjectSession:
     ) -> list[Event]:
         """One ``setting`` event per value that differs from ``baseline`` (the effective
         settings, defaults included). A cleared random seed is refused: simulated results
-        must stay reproducible."""
+        must stay reproducible. Year lists (``app.models_service.YEAR_LIST_SETTINGS``, e.g.
+        the burn cost's ``cape_cod_excluded_years``) must hold integers; they are stored
+        sorted and distinct, a year not in the data included."""
+        try:
+            values = validate_settings(model_key, values)
+        except ValueError as exc:
+            raise EditRejected(str(exc)) from exc
         if "random_seed" in values:
             seed = values["random_seed"]
             if seed is None or (isinstance(seed, str) and not seed.strip()):

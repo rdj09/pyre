@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import numbers
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -37,7 +38,7 @@ from pyre._core import GroundUpLosses, simulate_ground_up
 from pyre.enums import CurveType, FrequencyDistribution, SeverityDistribution
 from pyre.models.AggregateFeatures.aggregate_features import AggregateFeatures, ModellingAssumptions
 from pyre.models.AggregateFeatures.simulation_engine import Simulation
-from pyre.models.Experience.burn_cost import BurnCostModel, ProjectionMethods
+from pyre.models.Experience.burn_cost import CAPE_COD_METHODS, BurnCostModel, ProjectionMethods
 from pyre.models.Experience.experience_preparer import is_stop_loss
 from pyre.models.Experience.frequency_severity import FitResult, FrequencyFit, SeverityFit
 from pyre.models.Exposure.exposure_curve_functions import (
@@ -189,6 +190,10 @@ def _burn_cost_defaults() -> dict[str, Any]:
         "method": ProjectionMethods.CHAINLADDER.name,
         "method_by_year": {},
         "weights": {},
+        # Two independent per-year selections, stored as exclusions so a new year is in:
+        # the years left out of the Cape Cod ELR, and those left out of the weighted burn cost.
+        "cape_cod_excluded_years": [],
+        "weighted_excluded_years": [],
         "dev_source": "volume",
         "tail_factor": 1.0,
         "manual_dev": {},
@@ -300,6 +305,79 @@ def burn_cost_layer_id(settings: Mapping[str, Any], layers: Sequence[RILayer]) -
     return settings["layer_id"] if settings["layer_id"] is not None else layers[0].layer_id
 
 
+# Settings holding a list of years (``validate_settings`` checks them).
+YEAR_LIST_SETTINGS: dict[str, tuple[str, ...]] = {
+    "burn_cost": ("cape_cod_excluded_years", "weighted_excluded_years"),
+}
+
+
+def year_list(value: Any, name: str = "years") -> list[int]:
+    """A year-list setting as sorted, distinct ints. Raises ``ValueError`` unless ``value``
+    is a list of integers. A year not in the data is kept (and ignored until it is)."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{name} must be a list of years; got {value!r}")
+    for year in value:
+        if isinstance(year, bool) or not isinstance(year, numbers.Integral):
+            raise ValueError(f"{name}: years must be integers; got {year!r}")
+    return sorted({int(year) for year in value})
+
+
+def validate_settings(model_key: str, values: Mapping[str, Any]) -> dict[str, Any]:
+    """``values`` with every year-list setting checked and normalised (``year_list``);
+    raises ``ValueError`` on a bad one."""
+    checked = dict(values)
+    for key in YEAR_LIST_SETTINGS.get(model_key, ()):
+        if key in checked:
+            checked[key] = year_list(checked[key], key)
+    return checked
+
+
+def years_text(years: Sequence[int]) -> str:
+    """E.g. ``2016–2019, 2021, 2022``: runs of three or more years as a range (en dash);
+    ``none`` if empty."""
+    ordered = sorted({int(y) for y in years})
+    if not ordered:
+        return "none"
+    runs: list[list[int]] = []
+    for year in ordered:
+        if runs and year == runs[-1][-1] + 1:
+            runs[-1].append(year)
+        else:
+            runs.append([year])
+    parts: list[str] = []
+    for run in runs:
+        if len(run) >= 3:
+            parts.append(f"{run[0]}\u2013{run[-1]}")
+        else:
+            parts.extend(str(y) for y in run)
+    return ", ".join(parts)
+
+
+BY_YEAR_COLUMNS = [
+    "modelling_year", "latest_incurred", "latest_incurred_after_terms", "earned",
+    "dev_factor", "method", "a_priori", "weight", "in_weighted_burn_cost", "in_cape_cod_elr",
+    "cape_cod_elr", "claim_trend_factor", "exposure_trend_factor", "ultimate", "burn_cost",
+]
+NO_CAPE_COD_ELR_NOTE = (
+    "Select at least one year with exposure and reported losses for the Cape Cod ELR."
+)
+
+
+def weighted_burn_cost(by_year: pd.DataFrame) -> Optional[float]:
+    """``sum(weight x burn_cost) / sum(weight)`` over the years in the weighted burn cost
+    (``in_weighted_burn_cost``; every year of a frame without that column, as saved before
+    the selection existed). ``None`` when no year is in it, one of them has no burn cost or
+    their weights do not sum to more than 0."""
+    if by_year is None or by_year.empty:
+        return None
+    if "in_weighted_burn_cost" in by_year:
+        by_year = by_year[by_year["in_weighted_burn_cost"].astype(bool)]
+    total = by_year["weight"].sum()
+    if by_year.empty or by_year["burn_cost"].isna().any() or not total > 0:
+        return None
+    return float((by_year["burn_cost"] * by_year["weight"]).sum() / total)
+
+
 def burn_cost_output(
     settings: Mapping[str, Any],
     layer_id: Any,
@@ -323,7 +401,15 @@ def burn_cost_output(
     ``ground_up_agg`` (``ExperienceModelData.aggregate_ground_up_claims``). ``layer=None``
     applies no annual terms. In ``by_year``, ``latest_incurred`` is the year's reported
     total the terms apply to (the ground-up total for a stop loss) and
-    ``latest_incurred_after_terms`` what is developed into ``ultimate``."""
+    ``latest_incurred_after_terms`` what is developed into ``ultimate``.
+
+    Two independent year selections: ``cape_cod_excluded_years`` are left out of the Cape
+    Cod ELR (every Cape Cod year is still projected with it) and ``weighted_excluded_years``
+    out of the weighted burn cost (an excluded year contributes nothing, whatever its
+    weight). ``by_year`` shows them as ``in_cape_cod_elr`` / ``in_weighted_burn_cost``, and
+    ``cape_cod_elr`` the ELR each Cape Cod year is projected with (its ELR_i if
+    generalised); the headline's ``cape_cod_elr`` is the standard method's ELR. A selection
+    that leaves the ELR undefined is a note: the Cape Cod years then have no burn cost."""
     notes = list(pattern_notes)
     years = list(years)
     method_by_year = _year_map(settings["method_by_year"], str)
@@ -333,6 +419,12 @@ def burn_cost_output(
     a_priori_by_year = _year_map(settings["a_priori_by_year"])
     a_priori = {y: a_priori_by_year.get(y, float(settings["a_priori"])) for y in years}
     dev = {y: pattern.get(y, 1.0) for y in years}
+    # Excluded years not in the data are kept in the settings and ignored here.
+    cape_cod_out = set(year_list(settings.get("cape_cod_excluded_years", []),
+                                 "cape_cod_excluded_years")).intersection(years)
+    weighted_out = set(year_list(settings.get("weighted_excluded_years", []),
+                                 "weighted_excluded_years"))
+    cape_cod_years = [y for y in years if y not in cape_cod_out] if cape_cod_out else None
 
     ground_up = ground_up_agg or {}
     view = SimpleNamespace(
@@ -342,13 +434,24 @@ def burn_cost_output(
         aggregate_ground_up_claims=ground_up,
         ri_contract=SimpleNamespace(layers=[layer]) if layer is not None else None,
     )
-    model = BurnCostModel(view, layer_id, weights, methods, dev, a_priori)  # type: ignore[arg-type]
-    burn = model.calculate_burn_cost()
+    model = BurnCostModel(view, layer_id, weights, methods, dev, a_priori,  # type: ignore[arg-type]
+                          cape_cod_years=cape_cod_years)
+    elr_undefined = False
+    try:
+        elrs = model.cape_cod_elrs()
+        burn = model.calculate_burn_cost()
+    except ValueError:  # the selection leaves the Cape Cod ELR undefined
+        elr_undefined, elrs = True, {}
+        others = BurnCostModel(view, layer_id, weights, methods, dev, a_priori)  # type: ignore[arg-type]
+        others.modelling_years = [y for y in years if methods[y] not in CAPE_COD_METHODS]
+        burn = others.calculate_burn_cost()  # the other years' burn costs stand
+    elr_years = set(model.cape_cod_elr_years())
     after_terms = model.reported_layer_losses()
     base = ground_up if is_stop_loss(layer) else layer_claims
     rows = []
-    for year in sorted(burn):
+    for year in sorted(model.burn_cost_years()):
         earned = exposures_agg[year]["earned"]
+        burn_cost = burn.get(year, math.nan)
         rows.append({
             "modelling_year": year,
             "latest_incurred": float(base.get(year, {}).get("latest_incurred", 0.0)),
@@ -358,18 +461,40 @@ def burn_cost_output(
             "method": methods[year].name,
             "a_priori": a_priori[year],
             "weight": weights[year],
+            "in_weighted_burn_cost": year not in weighted_out,
+            "in_cape_cod_elr": year in elr_years,
+            "cape_cod_elr": float(elrs.get(year, math.nan)),
             "claim_trend_factor": claim_trend.get(year, 1.0),
             "exposure_trend_factor": exposure_trend.get(year, 1.0),
-            "ultimate": burn[year] * earned,
-            "burn_cost": burn[year],
+            "ultimate": burn_cost * earned,
+            "burn_cost": burn_cost,
         })
-    by_year = pd.DataFrame(rows, columns=[
-        "modelling_year", "latest_incurred", "latest_incurred_after_terms", "earned",
-        "dev_factor", "method", "a_priori", "weight", "claim_trend_factor",
-        "exposure_trend_factor", "ultimate", "burn_cost",
-    ])
+    by_year = pd.DataFrame(rows, columns=BY_YEAR_COLUMNS)
     if by_year.empty:
         return ModelOutput(notes=notes + [f"Layer {layer_id}: no years with claims and exposure."])
+
+    headline: dict[str, float] = {}
+    rows_years = list(by_year["modelling_year"])
+    cape_cod_rows = [y for y in rows_years if methods[y] in CAPE_COD_METHODS]
+    if cape_cod_rows:
+        used = sorted(elr_years)
+        left_out = [y for y in rows_years if y not in elr_years]
+        tail = f" (left out: {years_text(left_out)})" if left_out else ""
+        simple = [y for y in cape_cod_rows
+                  if y in elrs and methods[y] == ProjectionMethods.SIMPLE_CAPE_COD]
+        if elr_undefined:
+            notes.append(NO_CAPE_COD_ELR_NOTE)
+        elif simple:
+            headline["cape_cod_elr"] = float(elrs[simple[0]])
+            notes.append(f"Cape Cod ELR {headline['cape_cod_elr']:.4g} from "
+                         f"{years_text(used)}{tail}.")
+        elif elrs:
+            notes.append(f"Cape Cod ELR (each generalised year's own ELR_i) from "
+                         f"{years_text(used)}{tail}.")
+        fallback = [y for y in cape_cod_rows if y not in elrs and not elr_undefined]
+        if fallback:
+            notes.append(f"No Cape Cod ELR for {years_text(fallback)} (a development factor "
+                         "that is not positive, or a negative exposure): chain ladder used.")
 
     diagonal = triangle.get_latest_diagonal()
     ultimates = pd.DataFrame(
@@ -377,17 +502,56 @@ def burn_cost_output(
          for o in sorted(diagonal)],
         columns=["origin_year", "latest", "cdf", "ultimate"],
     )
-    total_weight = by_year["weight"].sum()
-    headline: dict[str, float] = {}
-    if total_weight > 0:
-        headline["weighted_burn_cost"] = float(
-            (by_year["burn_cost"] * by_year["weight"]).sum() / total_weight
-        )
+    included = by_year[by_year["in_weighted_burn_cost"]]
+    weighted = weighted_burn_cost(by_year)
+    left_out = [y for y in rows_years if y in weighted_out]
+    if included.empty:
+        notes.append("No year is selected for the weighted burn cost.")
+    elif weighted is not None:
+        headline["weighted_burn_cost"] = weighted
+        tail = f" (left out: {years_text(left_out)})" if left_out else ""
+        notes.append(f"Weighted burn cost over {years_text(included['modelling_year'])}{tail}.")
+    elif included["burn_cost"].isna().any():
+        missing = included.loc[included["burn_cost"].isna(), "modelling_year"]
+        notes.append(f"No weighted burn cost: {years_text(missing)} "
+                     f"{'has' if len(missing) == 1 else 'have'} no burn cost.")
+    elif left_out:
+        notes.append("The weights of the years in the weighted burn cost are all zero; "
+                     "no weighted burn cost.")
     else:
         notes.append("All year weights are zero; no weighted burn cost.")
     return ModelOutput(
         frames={"by_year": by_year, "ultimates": ultimates}, headline=headline, notes=notes
     )
+
+
+def burn_cost_selection_summary(output: Optional[ModelOutput]) -> str:
+    """The burn-cost page's line above the per-year table (Markdown): the Cape Cod ELR and
+    the years in each selection, from a burn-cost output; ``""`` without a by-year table
+    (or one saved before the selections existed)."""
+    if output is None:
+        return ""
+    by_year = output.frames.get("by_year")
+    if by_year is None or by_year.empty or "in_cape_cod_elr" not in by_year:
+        return ""
+    cape_cod = list(by_year.loc[by_year["in_cape_cod_elr"].astype(bool), "modelling_year"])
+    weighted = list(by_year.loc[by_year["in_weighted_burn_cost"].astype(bool),
+                                "modelling_year"])
+    uses_cape_cod = by_year["method"].isin([m.name for m in CAPE_COD_METHODS]).any()
+    if "cape_cod_elr" in output.headline:
+        elr = f"**{output.headline['cape_cod_elr']:.4g}** from"
+    elif by_year["cape_cod_elr"].notna().any():
+        elr = "each generalised year's own ELR_i, from"
+    elif uses_cape_cod:
+        elr = "**undefined** (select a year with exposure and reported losses); years selected:"
+    else:
+        elr = "not used (no year uses a Cape Cod method); years selected:"
+    if "weighted_burn_cost" in output.headline:
+        burn = f"**{output.headline['weighted_burn_cost']:.4g}** over"
+    else:
+        burn = "**none**; years selected:"
+    return (f"Cape Cod ELR: {elr} {years_text(cape_cod)} · "
+            f"Weighted burn cost: {burn} {years_text(weighted)}")
 
 
 def _run_burn_cost(settings: dict[str, Any], data: ExperienceModelData) -> ModelOutput:
