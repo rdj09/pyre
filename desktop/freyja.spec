@@ -91,6 +91,7 @@ exe = EXE(  # noqa: F821
     strip=False,
     upx=False,
     console=False,  # a window app; its output goes to ~/.freyja/logs/desktop.log
+    icon=str(ROOT / "desktop" / "freyja.ico"),  # the Freyja "F" mark, 16-256 px
 )
 coll = COLLECT(  # noqa: F821
     exe,

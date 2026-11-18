@@ -14,6 +14,7 @@ import re
 import socket
 import subprocess
 import sys
+import struct
 import tempfile
 import threading
 import unittest
@@ -417,6 +418,24 @@ class TestPackaging(unittest.TestCase):
         for step in ("maturin", "[panel,excel,curve-fitting,desktop]", "pytest",
                      "desktop\\freyja.spec"):
             self.assertIn(step, script)
+
+    def test_exe_icon_is_a_multi_size_windows_icon(self):
+        spec = (REPO / "desktop" / "freyja.spec").read_text(encoding="utf-8")
+        self.assertIn('icon=str(ROOT / "desktop" / "freyja.ico")', spec)
+        data = (REPO / "desktop" / "freyja.ico").read_bytes()
+        # ICONDIR: reserved 0, type 1 (icon), count; then 16-byte entries whose width and
+        # height bytes are 0 for 256 px.
+        reserved, kind, count = struct.unpack_from("<HHH", data, 0)
+        self.assertEqual((reserved, kind), (0, 1))
+        sizes = {data[6 + 16 * i] or 256 for i in range(count)}
+        self.assertTrue({16, 32, 48, 256} <= sizes, sizes)
+
+    def test_install_option_copies_the_app_and_adds_shortcuts(self):
+        script = (REPO / "desktop" / "build_windows.ps1").read_text(encoding="utf-8")
+        for part in ("[switch]$Install", 'Programs\\Freyja', "WScript.Shell",
+                     'GetFolderPath("Desktop")', 'GetFolderPath("Programs")',
+                     '"$Installed,0"', "Freyja.lnk"):
+            self.assertIn(part, script)
 
 
 class TestMain(unittest.TestCase):

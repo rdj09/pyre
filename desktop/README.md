@@ -36,6 +36,10 @@ the repository root:
 powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1
 ```
 
+Add `-Install` to also copy the app to `%LOCALAPPDATA%\Programs\Freyja` (or
+`-InstallDir <folder>`) and put a **Freyja** shortcut with the Freyja icon on the Desktop and
+in the Start menu — double-click it to start the app. Close Freyja before reinstalling.
+
 The script creates `.venv-desktop`, builds the pyre wheel with `maturin build --release`,
 installs it with the `panel`, `excel`, `curve-fitting` and `desktop` extras, runs the test
 suite against the installed wheel (`-SkipTests` skips it) and runs PyInstaller with
