@@ -196,7 +196,8 @@ today's numbers. The per-loss `loss_to_layer_fn` keeps its signature. Amended:
 `BurnCostModel` applies steps 2–4 to each modelling year's reported (undeveloped) layer
 loss with the same functions, then develops the post-terms amount (chain ladder, BF, Cape
 Cod prior and projection), so a developed year can exceed the aggregate limit — the chosen
-convention.
+convention. Amended: the Cape Cod prior is the Stanard–Bühlmann ELR `Σ C / Σ (P / LDF)`
+(generalised: Gluck's year-specific ELR), replacing a unit-mixing formula (`docs/models.md`).
 
 ### 4.3 Stop wasted recomputation (R1)
 

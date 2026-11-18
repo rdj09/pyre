@@ -217,8 +217,9 @@ For each modelling year the burn cost:
    by-layer-year table's `ceded_incurred` (except a negative year total -- net recoveries --
    under default terms: the burn cost keeps it as it always did, the table shows 0);
 3. **then** develops that amount with the year's projection method (chain ladder, BF,
-   Cape Cod — the Cape Cod prior is built from the post-terms amounts too) and divides the
-   ultimate by the earned exposure.
+   Cape Cod — the Cape Cod ELR is built from the post-terms amounts too, see
+   [below](#cape-cod-stanardbuhlmann-and-generalised-cape-cod)) and divides the ultimate by
+   the earned exposure.
 
 !!! note "Terms before development"
     Because the terms are applied to the reported loss **before** development, a developed
@@ -227,6 +228,46 @@ For each modelling year the burn cost:
     however large its development factor. That is the chosen convention. Default terms
     (aggregate deductible 0, aggregate limit 0, no reinstatements) leave the numbers as they
     were. Hand-computed cases: `tests/test_burn_cost_terms.py`.
+
+#### Cape Cod (Stanard–Bühlmann) and generalised Cape Cod
+
+Per modelling year `j`: `C_j` the reported layer loss after the annual terms (at the year's
+own cost level), `T_j` the trend factor from that level to the projection level, `P_j` the
+on-level exposure, `LDF_j` the cumulative development factor to ultimate at the year's
+current age (the factor chain ladder uses) and `q_j = 1 / LDF_j` the reported fraction, so
+`P_j × q_j` is the year's used-up exposure.
+
+`SIMPLE_CAPE_COD` (Stanard 1985; Bühlmann 1983) estimates one expected loss ratio from every
+year and projects each year by Bornhuetter–Ferguson with it (`cape_cod_prior_algo`,
+`cape_cod_method`):
+
+- `ELR = Σ_j T_j × C_j / Σ_j P_j × q_j` (projection level)
+- `IBNR_i = ELR × P_i × (1 − q_i)`, `U_i = T_i × C_i + IBNR_i` (projection level; at year
+  `i`'s own level, `C_i + IBNR_i / T_i`)
+- identity: `Σ_i U_i = ELR × Σ_i P_i`, so the burn-cost rate `Σ U / Σ P` of those years is
+  the ELR.
+
+`GENERALISED_CAPE_COD` (Gluck 1997, *Balancing Development and Trend in Loss Reserve
+Analyses*) gives year `i` its own ratio,
+`ELR_i = Σ_j w_ij × T_j × C_j / Σ_j w_ij × P_j × q_j` with
+`w_ij = exp(−decay_factor × |t_i − t_j|)` (`t` = the years): `decay_factor = 0` is the
+standard method; as it grows `ELR_i → T_i C_i / (P_i q_i)` and `U_i → C_i × LDF_i` (chain
+ladder).
+
+In `BurnCostModel`, `C_j` and `P_j` are `ExperienceModelData`'s trended aggregates — already
+at the projection level (`Trending` applies the claim and exposure trends once) — so
+`T_j = 1` and every ultimate and burn cost is at the projection level. The ELR uses the years
+that get a burn cost (claims for the layer and a positive earned exposure); the decay factor
+is 0 there, so both Cape Cod methods agree. A negative reported year counts as it is; an
+`LDF < 1` is allowed (`q > 1`: a negative IBNR); `Σ P q = 0` (no exposure, or nothing
+reported) and a non-positive LDF raise `ValueError`. Hand-computed cases:
+`tests/test_cape_cod_stanard_buhlmann.py`.
+
+!!! note "Corrected Cape Cod prior"
+    Before this correction the prior was `Σ T C LDF / P` (a sum of loss ratios) over
+    `Σ P / LDF` (an amount): the units did not match, the prior was near zero and so was the
+    Cape Cod IBNR. Burn costs projected with Cape Cod change accordingly; chain ladder and BF
+    with a given a priori do not.
 
 Projection method selection (`ProjectionMethods`), year weighting, a priori
 loss ratios, and development patterns are constructor arguments — see the
