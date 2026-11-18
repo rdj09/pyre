@@ -302,11 +302,15 @@ def export_files(store: ProjectStore) -> dict[str, str]:
     return files
 
 
-def export_project(store: ProjectStore | Path | str, out_dir: Path | str) -> Path:
-    """Write the whole project to ``out_dir`` (which must not exist or be empty)."""
+def export_project(
+    store: ProjectStore | Path | str, out_dir: Path | str, *, force: bool = False
+) -> Path:
+    """Write the whole project to ``out_dir`` (which must not exist or be empty).
+
+    ``force`` opens a project path even if another computer has it open."""
     if isinstance(store, ProjectStore):
         return write_dir_atomic(Path(out_dir), export_files(store))
-    with ProjectStore.open(store) as opened:
+    with ProjectStore.open(store, force=force) as opened:
         return write_dir_atomic(Path(out_dir), export_files(opened))
 
 

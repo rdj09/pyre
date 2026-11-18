@@ -19,6 +19,7 @@ from app.project.store import (
     LOCK_NAME,
     SCHEMA_VERSION,
     ProjectError,
+    ProjectLockedElsewhere,
     ProjectStore,
     canonical_json,
     normalise_path,
@@ -213,7 +214,7 @@ class TestLock(_TmpCase):
         second.close()
         self.assertTrue((store.path / LOCK_NAME).exists())
 
-    def test_live_other_process_and_other_host_warn(self):
+    def test_live_other_process_on_this_computer_warns(self):
         store = self._store()
         path = store.path
         store.close()
@@ -221,9 +222,56 @@ class TestLock(_TmpCase):
         lock.write_text(json.dumps({"pid": os.getppid(), "host": socket.gethostname()}))
         with ProjectStore.open(path) as again:
             self.assertIn("another Freyja window", again.lock_warning)
+
+    def test_another_computers_lock_blocks_opening(self):
+        store = self._store()
+        path = store.path
+        store.close()
+        lock = path / LOCK_NAME
+        foreign = {"pid": 1, "host": "elsewhere", "user": "bob",
+                   "opened_at": "2026-11-17T08:05:00+00:00"}
+        lock.write_text(json.dumps(foreign))
+        db_before = (path / "project.db").stat().st_mtime_ns
+        with self.assertRaises(ProjectLockedElsewhere) as refused:
+            ProjectStore.open(path)
+        message = str(refused.exception)
+        for text in ("elsewhere", "bob", "2026-11-17 08:05 UTC", "open it anyway"):
+            self.assertIn(text, message)
+        self.assertEqual((refused.exception.host, refused.exception.user),
+                         ("elsewhere", "bob"))
+        self.assertIsInstance(refused.exception, ProjectError)
+        self.assertEqual(json.loads(lock.read_text()), foreign)  # untouched, nothing written
+        self.assertEqual((path / "project.db").stat().st_mtime_ns, db_before)
+        with self.assertRaises(ProjectLockedElsewhere):
+            ProjectSession.open(path)
+
+    def test_force_opens_it_anyway_and_takes_the_lock_over(self):
+        store = self._store()
+        path = store.path
+        store.close()
+        lock = path / LOCK_NAME
         lock.write_text(json.dumps({"pid": 1, "host": "elsewhere", "user": "bob"}))
-        with ProjectStore.open(path) as again:
-            self.assertIn("elsewhere", again.lock_warning)
+        session = ProjectSession.open(path, force=True)
+        try:
+            self.assertIn("anyway", session.lock_warning)
+            self.assertIn("elsewhere", session.lock_warning)
+            info = json.loads(lock.read_text())
+            self.assertEqual((info["pid"], info["host"]), (os.getpid(), socket.gethostname()))
+            # a second open in this process is the same-computer case (warns, no refusal)
+            with ProjectStore.open(path) as second:
+                self.assertIn("already open", second.lock_warning)
+        finally:
+            session.close()
+        self.assertFalse(lock.exists())  # released on close, as for any lock of ours
+
+    def test_an_unreadable_lock_does_not_block(self):
+        store = self._store()
+        path = store.path
+        store.close()
+        for text in ("not json", "[1, 2]", json.dumps({"host": ""})):
+            (path / LOCK_NAME).write_text(text)
+            with ProjectStore.open(path) as again:
+                self.assertIsNone(again.lock_warning)
 
     def test_stale_lock_of_a_dead_process_is_taken_over_silently(self):
         store = self._store()

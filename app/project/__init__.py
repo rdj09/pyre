@@ -21,6 +21,7 @@ from app.project.store import (
     PROJECT_SUFFIX,
     SCHEMA_VERSION,
     ProjectError,
+    ProjectLockedElsewhere,
     ProjectStore,
     VersionInfo,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "EditRejected",
     "Event",
     "ProjectError",
+    "ProjectLockedElsewhere",
     "ProjectSession",
     "ProjectStore",
     "ReplayError",

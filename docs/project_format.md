@@ -9,7 +9,7 @@ schema version **1** (`PRAGMA user_version = 1`). The code lives in `app/project
 <name>.freyja/
   README.txt            explains every file in plain English
   project.db            SQLite: the source of truth
-  project.lock          who has the project open (while it is open)
+  project.lock          who has the project open (pid, host, user, opened_at; while open)
   versions/0003-final-renewal/
     manifest.json       what the version is; pyre/schema versions, seeds, sha256s
     inputs.json         the inputs the version prices (pyre to_dict, schema 1)
@@ -24,6 +24,12 @@ schema version **1** (`PRAGMA user_version = 1`). The code lives in `app/project
     calc/<k2>/<key>.json     distribution fits of the calculation graph (key = SHA-256)
     calc/<k2>/<key>.parquet  simulated ground-up losses (columns year, loss; n_years)
 ```
+
+`project.lock` is JSON `{"pid", "host", "user", "opened_at"}`. A lock naming another host
+blocks opening (`ProjectLockedElsewhere`, naming that host, user and time) unless the
+caller forces it (`force=True`, `--force`, **Open anyway**), which takes the lock over. On
+the same host a lock of a live process is kept (with a warning) and a dead process's lock
+is taken over.
 
 Projects are created under `~/Documents/Freyja Projects/` by default
 (`FREYJA_PROJECTS_DIR` overrides it) and never inside the code repository. The recent

@@ -139,6 +139,34 @@ class ProjectError(Exception):
     """A project folder that cannot be created/opened, or a store operation that failed."""
 
 
+class ProjectLockedElsewhere(ProjectError):  # noqa: N818 - reads as a state
+    """``project.lock`` says another computer has the project open.
+
+    Freyja cannot tell whether a process on another computer is still running, so such a
+    lock is never taken over silently: open with ``force=True`` to take it over."""
+
+    def __init__(self, folder: Path, host: str, user: str, opened_at: str):
+        self.folder, self.host, self.user, self.opened_at = folder, host, user, opened_at
+        super().__init__(
+            f"{folder.name} is open on {host} (by {user}, since {_when(opened_at)}): its "
+            f"{LOCK_NAME} says so, and Freyja cannot check another computer. Changes from two "
+            "computers at once can conflict. Close it there first, or open it anyway if you "
+            "are sure it is not in use there."
+        )
+
+
+def _when(stamp: str) -> str:
+    """An ISO time stamp as e.g. ``2026-11-18 09:30 UTC`` (as given if it is not one)."""
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return stamp or "an unknown time"
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+        return moment.strftime("%Y-%m-%d %H:%M UTC")
+    return moment.strftime("%Y-%m-%d %H:%M")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -209,8 +237,9 @@ project.db
       notes            every revision of the pricing notes (version_id empty = working
                        notes). Never changed or deleted.
 project.lock
-    Present while the project is open (who has it open, process id and computer).
-    Safe to delete if Freyja is not running.
+    Present while the project is open (who has it open, process id and computer, since
+    when). Freyja will not open a project whose lock names another computer unless you
+    choose "Open anyway". Safe to delete if Freyja is not running anywhere.
 versions/
     One folder per saved version, e.g. versions/0003-final-renewal/, with pretty JSON:
       manifest.json         what the version is, pyre/schema versions, model seeds and the
@@ -364,7 +393,13 @@ class ProjectStore:
         return cls._finish_open(folder, conn)
 
     @classmethod
-    def open(cls, path: Path | str) -> ProjectStore:
+    def open(cls, path: Path | str, *, force: bool = False) -> ProjectStore:
+        """Open a project folder.
+
+        ``ProjectLockedElsewhere`` (before anything is written) if its ``project.lock``
+        names another computer; ``force=True`` opens it anyway, takes the lock over and
+        sets ``lock_warning``. A lock of this computer is handled as before: a live owner
+        keeps it (with a warning), a dead one's is taken over silently."""
         folder = Path(path).expanduser()
         if not (folder / DB_NAME).exists():
             alt = normalise_path(folder)
@@ -372,6 +407,9 @@ class ProjectStore:
                 folder = alt
             else:
                 raise ProjectError(f"{folder} is not a Freyja project (no {DB_NAME})")
+        elsewhere = locked_elsewhere(folder)
+        if elsewhere is not None and not force:
+            raise elsewhere
         conn = cls._connect(folder / DB_NAME)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
@@ -390,7 +428,7 @@ class ProjectStore:
             raise ProjectError(f"{folder}: cannot open {DB_NAME} for writing ({exc})") from exc
         (folder / VERSIONS_DIR).mkdir(exist_ok=True)
         (folder / CACHE_DIR).mkdir(exist_ok=True)
-        return cls._finish_open(folder, conn)
+        return cls._finish_open(folder, conn, force=force)
 
     @staticmethod
     def _connect(db: Path) -> sqlite3.Connection:
@@ -401,8 +439,14 @@ class ProjectStore:
         return conn
 
     @classmethod
-    def _finish_open(cls, folder: Path, conn: sqlite3.Connection) -> ProjectStore:
-        warning = _take_lock(folder)
+    def _finish_open(
+        cls, folder: Path, conn: sqlite3.Connection, *, force: bool = False
+    ) -> ProjectStore:
+        try:
+            warning = _take_lock(folder, force=force)
+        except ProjectError:
+            conn.close()
+            raise
         store = cls(folder.resolve(), conn, warning)
         with _OPEN_LOCK:
             key = str(store.path)
@@ -908,28 +952,60 @@ def _split_sql(script: str) -> list[str]:
     return statements
 
 
-def _take_lock(folder: Path) -> Optional[str]:
-    """Write ``project.lock``; return a warning if someone else appears to have it open."""
+def read_lock(folder: Path) -> dict[str, Any]:
+    """The ``project.lock`` of ``folder`` (``{}`` if there is none or it cannot be read)."""
+    try:
+        info = json.loads((folder / LOCK_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def locked_elsewhere(folder: Path) -> Optional[ProjectLockedElsewhere]:
+    """The refusal to raise when ``folder``'s lock names another computer, else ``None``.
+
+    A project open in this process is not locked elsewhere (its lock is this process's)."""
+    with _OPEN_LOCK:
+        if _OPEN_HERE.get(str(folder.resolve()), 0) > 0:
+            return None
+    info = read_lock(folder)
+    host = str(info.get("host") or "")
+    if not host or host == socket.gethostname():
+        return None
+    return ProjectLockedElsewhere(
+        folder, host, str(info.get("user") or "someone"), str(info.get("opened_at") or "")
+    )
+
+
+def _take_lock(folder: Path, *, force: bool = False) -> Optional[str]:
+    """Write ``project.lock``; return a warning if someone else appears to have it open.
+
+    ``ProjectLockedElsewhere`` if the lock names another computer (unless ``force``: then
+    the lock is taken over, with a warning)."""
     lock = folder / LOCK_NAME
     host = socket.gethostname()
     warning = None
     live_owner = False  # another running process on this machine holds the lock
     with _OPEN_LOCK:
         open_here = _OPEN_HERE.get(str(folder.resolve()), 0) > 0
+    elsewhere = None if open_here else locked_elsewhere(folder)
     if open_here:
         warning = f"{folder.name} is already open in this Freyja session."
+    elif elsewhere is not None:
+        if not force:
+            raise elsewhere
+        warning = (
+            f"Opened {folder.name} anyway although it is open on {elsewhere.host} (by "
+            f"{elsewhere.user}, since {_when(elsewhere.opened_at)}); changes from two "
+            "computers at once can conflict."
+        )
     elif lock.exists():
+        info = read_lock(folder)
         try:
-            info = json.loads(lock.read_text(encoding="utf-8"))
-            pid, other_host = int(info.get("pid", 0)), str(info.get("host", ""))
-        except (ValueError, OSError):
-            info, pid, other_host = {}, 0, ""
-        if other_host and other_host != host:
-            warning = (
-                f"{folder.name} may be open on {other_host} (by {info.get('user', '?')}); "
-                "changes from two places at once can conflict."
-            )
-        elif pid and pid != os.getpid() and pid_alive(pid):
+            pid = int(info.get("pid", 0))
+        except (TypeError, ValueError):
+            pid = 0
+        if pid and pid != os.getpid() and pid_alive(pid):
             live_owner = True
             warning = (
                 f"{folder.name} is already open in another Freyja window (process {pid}); "

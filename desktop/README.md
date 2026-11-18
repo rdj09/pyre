@@ -17,7 +17,8 @@ python -m desktop --browser --port 8765        # default browser, fixed port
 
 | Option | Meaning |
 |---|---|
-| `--project PATH` | Open this project (a `<name>.freyja` folder; the suffix may be left out). Refused if another Freyja window on this computer has it open. Without it the most recently used project opens, as in the browser workbench. |
+| `--project PATH` | Open this project (a `<name>.freyja` folder; the suffix may be left out). Refused if another Freyja window on this computer has it open, or if its `project.lock` names another computer (the message says which, who and since when). Without it the most recently used project opens, as in the browser workbench. |
+| `--force` | With `--project`: open it even though its `project.lock` names another computer (Freyja cannot check that computer; the lock is taken over and changes from two computers at once can conflict). Never overrides another window on this computer. |
 | `--browser` | Use the default web browser instead of a window. |
 | `--port N` | Serve on `127.0.0.1:N` (default: a free port). Only this computer can connect. |
 

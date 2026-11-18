@@ -35,6 +35,7 @@ pip install -e ".[panel,excel,curve-fitting,desktop]"   # desktop = pywebview
 python -m desktop                       # window titled "Freyja Pricing Workbench"
 python -m desktop --project "~/Documents/Freyja Projects/Acme XoL 2027.freyja"
 python -m desktop --browser --port 8765 # default browser instead, on a fixed port
+python -m desktop --project PATH --force  # open it even though another computer has it open
 ```
 
 - **Window, or browser.** `desktop/launcher.py` starts the Panel server on a background
@@ -44,7 +45,9 @@ python -m desktop --browser --port 8765 # default browser instead, on a fixed po
   stops once its last tab has been closed for about half a minute, or on Ctrl+C.
 - **Projects.** `--project PATH` opens that project (it becomes the most recently used
   one, which the workbench opens at start). It is refused if another Freyja window on
-  this computer has the project open (its `project.lock` names a live process). Closing
+  this computer has the project open (its `project.lock` names a live process), and also
+  if the lock names another computer (see [opening a project open
+  elsewhere](#a-project-open-on-another-computer)) unless you add `--force`. Closing
   the window stops the server, which ends the session, closes the project and removes
   `project.lock`, and then stops the background simulation process.
 - **Offline.** Every script, stylesheet and font the page loads — BokehJS, Panel,
@@ -188,6 +191,21 @@ documented in [Project file format](project_format.md). With a project open:
   layer is still *setup* and changes the layers original, as without a project.
 - `python -m app.project export <project> <folder>` writes the whole project as plain
   JSON files and `python -m app.project import <folder> <new project>` rebuilds it exactly.
+
+### A project open on another computer
+
+While a project is open its folder holds `project.lock` (process, computer, user and when it
+was opened). If the lock names **another computer** — the project sits on a shared drive and
+a colleague has it open, or that computer crashed — Freyja cannot check whether the other
+copy is still running, so it does not open the project: the project bar says who has it
+open, on which computer and since when, e.g. *"Acme.freyja is open on laptop-7 (by carol,
+since 2026-11-17 08:05 UTC) …"*. Close it there first, or click **Open anyway** to take the
+lock over (the workbench then warns that changes from two computers at once can conflict).
+The same choice is `force=True` in `ProjectStore.open` / `ProjectSession.open`, `--force`
+on `python -m app.project info|export` and on `python -m desktop --project PATH`. A lock of
+this computer works as before: a project open in another live Freyja window warns (and the
+desktop launcher refuses a second window), and the lock of a process that has exited is
+taken over silently.
 
 **Compare** diffs two versions of the open project. Without a project the workbench works
 as before: edits live in memory and versions go to the legacy `data/workbench.db` (the

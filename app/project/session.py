@@ -79,8 +79,10 @@ class ProjectSession:
         return cls(ProjectStore.create(path, name))
 
     @classmethod
-    def open(cls, path: Path | str) -> ProjectSession:
-        return cls(ProjectStore.open(path))
+    def open(cls, path: Path | str, *, force: bool = False) -> ProjectSession:
+        """``ProjectLockedElsewhere`` if another computer has it open (``force``: open it
+        anyway, see ``ProjectStore.open``)."""
+        return cls(ProjectStore.open(path, force=force))
 
     @property
     def path(self) -> Path:
