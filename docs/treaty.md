@@ -23,7 +23,7 @@ Note — [casact.org](https://www.casact.org/sites/default/files/old/studynotes_
 ## Annual terms: aggregate deductible, aggregate limit, reinstatements, stop loss
 
 For each year (each simulated year in `Simulation`, each modelling year in
-`summarize_by_layer_year`) a layer's ceded loss is:
+`summarize_by_layer_year` and in `BurnCostModel`) a layer's ceded loss is:
 
 1. Per-occurrence recoveries `r_i = loss_to_layer_fn(x_i)` for the year's ground-up
    losses `x_i` (table above).
@@ -81,6 +81,12 @@ layer = RILayer(
 c = layer.annual_ceded(180.0, 330.0)       # 180.0 (below cap 300)
 f = layer.reinstatement_premium_factor(c)  # 1.0 * 100/100 + 0.5 * 80/100 = 1.4
 ```
+
+In experience rating the terms apply to each modelling year's **reported** losses.
+`BurnCostModel` applies them before development: it develops the post-terms reported
+amount, so a developed year can exceed the aggregate limit (or sit above 0 under BF inside
+the aggregate deductible). That is the chosen convention — see
+[Models: burn cost](models.md#burn-cost).
 
 The same terms run in Rust over many years at once: `pyre._core.apply_layers(ground_up,
 layers)` returns `{layer_id: {"ceded": [...], "reinstatement_premium_factor": [...]}}`

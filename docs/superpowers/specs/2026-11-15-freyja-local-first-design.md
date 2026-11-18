@@ -192,7 +192,11 @@ distribution (conservative: reinstatement income not netted). Cite Clark (1996/2
 
 Experience rating: `summarize_by_layer_year` applies steps 2–4 per (layer, modelling
 year) to `ceded_paid` and `ceded_incurred`. Columns are unchanged, so defaults give
-today's numbers. The per-loss `loss_to_layer_fn` keeps its signature.
+today's numbers. The per-loss `loss_to_layer_fn` keeps its signature. Amended:
+`BurnCostModel` applies steps 2–4 to each modelling year's reported (undeveloped) layer
+loss with the same functions, then develops the post-terms amount (chain ladder, BF, Cape
+Cod prior and projection), so a developed year can exceed the aggregate limit — the chosen
+convention.
 
 ### 4.3 Stop wasted recomputation (R1)
 

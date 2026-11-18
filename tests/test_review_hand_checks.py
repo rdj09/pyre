@@ -6,7 +6,8 @@ all three paths that must agree:
 * the Rust kernel through the bindings (``pyre._core.apply_layers``),
 * ``Simulation`` (``from_ground_up``: loss cost, ``E[f]``, required premium),
 * experience rating (``summarize_by_layer_year``: one claim per loss, one development
-  period, so a modelling year's claims are exactly a simulated year's ground-up losses).
+  period, so a modelling year's claims are exactly a simulated year's ground-up losses),
+* burn cost (``BurnCostModel`` on the same data with no development: ultimate = C).
 
 Notation: ``r`` per-occurrence recovery, ``R`` = sum of r over the year, ``S`` annual
 ground-up sum, ``C`` annual ceded loss, ``f`` reinstatement premium factor, ``L`` the
@@ -33,6 +34,7 @@ from pyre import (
 from pyre.enums import ContractType
 from pyre.models.AggregateFeatures import GroundUpLosses, Simulation
 from pyre.models.AggregateFeatures.aggregate_features import ModellingAssumptions
+from pyre.models.Experience.burn_cost import BurnCostModel
 from pyre.models.Experience.experience_preparer import (
     ExperienceModelData,
     summarize_by_layer_year,
@@ -134,11 +136,16 @@ class _Case(unittest.TestCase):
         self.assert_close(sim.reinstatement_premium_factor()[layer.layer_id],
                           sum(expected_f) / len(expected_f), "E[f]")
         rows = _experience_rows(layer, years)
+        # Burn cost with no development (factor 1.0, default Cape Cod: the BF term is
+        # (1 - 1/1) x prior x E = 0), so ultimate = burn x E = the year's post-terms C.
+        burn = BurnCostModel(_experience_data(layer, years), layer.layer_id).calculate_burn_cost()
         for i, year in enumerate(years):
             if not year:
                 continue  # no claims: experience rating has no row for that year
             self.assert_close(rows[i]["ceded_incurred"], expected_ceded[i], f"exp. year {i}")
             self.assert_close(rows[i]["ceded_paid"], expected_ceded[i], f"exp. paid {i}")
+            self.assert_close(burn[FIRST_YEAR + i] * 10 * M, expected_ceded[i], f"burn {i}")
+        self.assertEqual(sorted(burn), [FIRST_YEAR + i for i, year in enumerate(years) if year])
 
 
 class TestXolWithAggregateDeductibleAndLimit(_Case):
@@ -171,7 +178,7 @@ class TestReinstatementsCapTheAggregateLimit(_Case):
     capacity = min(AL, L (1 + k)) = min(5m, 2m) = 2m (the AL alone would allow 5m).
     f = 1.0 x min(C, L)/L."""
 
-    YEARS = (
+    YEARS: tuple[list[float], ...] = (
         [3 * M, 3 * M, 3 * M],  # r = 1m x 3          R = 3m   -> C = 2m (AL alone: 3m) f = 1
         [1.5 * M],              # r = 0.5m            R = 0.5m -> C = 0.5m           f = 0.5
         [2 * M, 1.4 * M],       # r = 1m, 0.4m        R = 1.4m -> C = 1.4m           f = 1

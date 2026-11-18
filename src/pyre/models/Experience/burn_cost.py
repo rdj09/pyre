@@ -1,7 +1,12 @@
 from enum import Enum, auto
 from math import exp
 from typing import Any, Dict, List, Optional, Union, Callable
-from ...models.Experience.experience_preparer import ExperienceModelData
+from ...models.Experience.experience_preparer import (
+    ExperienceModelData,
+    annual_ceded_amounts,
+    is_stop_loss,
+)
+from ...treaty.contracts import RIContract, RILayer
 
 def chainladder_method(data: float, development_factor: float) -> float:
     """
@@ -348,12 +353,66 @@ class BurnCostModel:
         """
         self._a_priori = prior
 
+    def _layer(self) -> Optional[RILayer]:
+        """The contract layer ``layer_id`` names, or ``None`` when the data has no contract
+        (a duck-typed view) or no such layer: then no annual terms are applied."""
+        contract: Optional[RIContract] = getattr(self._data, "ri_contract", None)
+        if contract is None:
+            return None
+        for layer in contract.layers:
+            if layer.layer_id == self._layer_id:
+                return layer
+        return None
+
+    def reported_layer_losses(self) -> Dict[int, float]:
+        """Each modelling year's reported (undeveloped) loss to the layer **after** the
+        layer's annual terms: the input to development and projection.
+
+        The year's reported total is the sum of the per-claim ceded ``latest_incurred``
+        (:attr:`ExperienceModelData.aggregate_subject_contract_claims`) -- or, for an
+        AGGREGATE_STOP_LOSS layer, the year's ground-up ``latest_incurred``
+        (:attr:`ExperienceModelData.aggregate_ground_up_claims`) -- and the annual terms
+        (aggregate deductible, capacity, stop loss: spec section 4.2 steps 2-4) are applied
+        to it with :func:`~pyre.models.Experience.experience_preparer.annual_ceded_amounts`,
+        exactly as :func:`~pyre.models.Experience.experience_preparer.summarize_by_layer_year`
+        applies them to ``ceded_incurred``. Years without claims for the layer are absent.
+
+        Returns:
+            Dict[int, float]: Mapping of modelling year to the post-terms reported loss.
+        """
+        all_claims = self._data.aggregate_subject_contract_claims
+        if self._layer_id not in all_claims:
+            return {}
+        layer = self._layer()
+        ground_up: Dict[int, Dict[str, Any]] = (
+            self._data.aggregate_ground_up_claims if is_stop_loss(layer) else {}
+        )
+        return {
+            year: annual_ceded_amounts(layer, values, ground_up.get(year, {}))[1]
+            for year, values in all_claims[self._layer_id].items()
+        }
+
     def calculate_burn_cost(self) -> Dict[int, float]:
         """
         Calculate the burn cost for each modelling year.
 
-        This method applies the specified projection method for each modelling year
-        to calculate the burn cost based on the claims and exposures data.
+        For each modelling year with claims and a non-zero earned exposure:
+
+        1. the year's reported layer loss, with the layer's annual terms applied
+           (:meth:`reported_layer_losses`: aggregate deductible, capacity -- the aggregate
+           limit, bounded by ``occurrence_limit * (1 + number_of_reinstatements)`` for an
+           XoL layer with reinstatements -- and, for a stop loss, the year's ground-up
+           total);
+        2. development / projection of that post-terms amount with the year's projection
+           method (chain ladder, BF, Cape Cod; the Cape Cod prior is built from the
+           post-terms amounts too);
+        3. burn cost = projected ultimate / earned exposure.
+
+        The terms are applied **before** development, so a developed year can exceed the
+        aggregate limit (or capacity): that is the chosen convention. Default terms (no
+        aggregate deductible, aggregate limit 0, no reinstatements) leave the per-occurrence
+        sums unchanged (a negative year total is floored at 0, as in
+        ``summarize_by_layer_year``).
 
         Returns:
             Dict[int, float]: Mapping of modelling year to calculated burn cost.
@@ -361,10 +420,9 @@ class BurnCostModel:
         burn_costs: Dict[int, float] = {}
         # Read each aggregate once: they are cached on the model data, but even a cache
         # lookup per year (and per year again inside the Cape Cod prior) is wasted work.
-        all_claims = self._data.aggregate_subject_contract_claims
-        if self._layer_id not in all_claims:
+        reported = self.reported_layer_losses()
+        if not reported:
             return burn_costs
-        layer_claims = all_claims[self._layer_id]
         aggregate_exposures = self._data.aggregate_exposures
 
         # The Cape Cod prior's inputs are the same for every year: collect them once.
@@ -373,28 +431,24 @@ class BurnCostModel:
         dev_factors: List[float] = []
         exposures_list: List[float] = []
         for yr in self._modelling_years:
-            if yr in layer_claims and yr in aggregate_exposures:
+            if yr in reported and yr in aggregate_exposures:
                 # Default trend factor, could be replaced with actual trend factors
                 trend_factors.append(1.0)
-                losses.append(layer_claims[yr].get("latest_incurred", 0.0))
+                losses.append(reported[yr])
                 dev_factors.append(self._development_pattern.get(yr, 1.0))
                 exposures_list.append(aggregate_exposures[yr].get("earned", 0.0))
         decay_factor = 0.0  # Default decay factor, could be a parameter of the model
 
         for year in self._modelling_years:
             # Skip years that don't have data in the aggregate claims or exposures
-            if year not in layer_claims or year not in aggregate_exposures:
+            if year not in reported or year not in aggregate_exposures:
                 continue
 
-            # Get claims and exposures data for the year
-            claims_data = layer_claims[year]
-            exposures_data = aggregate_exposures[year]
-
-            # Get the latest incurred claims amount
-            latest_incurred = claims_data.get("latest_incurred", 0.0)
+            # The year's reported layer loss after the annual terms (step 1)
+            latest_incurred = reported[year]
 
             # Get the earned exposure value
-            earned_exposure = exposures_data.get("earned", 0.0)
+            earned_exposure = aggregate_exposures[year].get("earned", 0.0)
 
             # Skip years with zero exposure to avoid division by zero
             if earned_exposure == 0.0:
