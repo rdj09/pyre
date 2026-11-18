@@ -18,7 +18,7 @@ import panel as pn
 
 from app.chart_cache import CHART_REGISTRY, ChartBundle
 from app.db import DB_PATH
-from app.models_service import MODEL_TITLES
+from app.models_service import MODEL_TITLES, burn_cost_selection_summary
 from app.pages.charts import model_chart_panes
 from app.pages.notes import build_notes_editor
 from app.state import WorkbenchState
@@ -32,6 +32,12 @@ YEAR_MAPS = {  # burn-cost per-year settings shown as one editable table
     "method_by_year": ("method", None),
     "a_priori_by_year": ("a_priori", None),
     "manual_dev": ("manual_dev", 1.0),
+}
+# Burn-cost year selections, stored as exclusion lists and shown as tick columns
+# (setting -> (column, title)): the Cape Cod ELR's years and the weighted burn cost's.
+SELECTIONS = {
+    "cape_cod_excluded_years": ("in_cape_cod_elr", "In Cape Cod ELR"),
+    "weighted_excluded_years": ("in_weighted_burn_cost", "In weighted burn cost"),
 }
 UPDATING_TEXT = "{badge} — showing the last results until the simulation finishes."
 
@@ -56,7 +62,7 @@ def _settings_widgets(
 ) -> dict[str, pn.widgets.Widget]:
     widgets: dict[str, pn.widgets.Widget] = {}
     for key, value in settings.items():
-        if model_key == "burn_cost" and key in YEAR_MAPS:
+        if model_key == "burn_cost" and (key in YEAR_MAPS or key in SELECTIONS):
             continue
         name = _label(key)
         if (model_key, key) == ("burn_cost", "layer_id"):
@@ -92,11 +98,15 @@ def _year_frame(state: WorkbenchState, settings: dict[str, Any]) -> pd.DataFrame
             elif column == "a_priori":
                 fallback = settings["a_priori"]
             row[column] = settings.get(map_key, {}).get(str(year), fallback)
+        for key, (column, _title) in SELECTIONS.items():
+            row[column] = year not in set(settings.get(key) or [])
         rows.append(row)
-    return pd.DataFrame(rows, columns=["modelling_year", *[c for c, _ in YEAR_MAPS.values()]])
+    return pd.DataFrame(rows, columns=["modelling_year", *[c for c, _ in YEAR_MAPS.values()],
+                                       *[c for c, _ in SELECTIONS.values()]])
 
 
 def _year_table(df: pd.DataFrame) -> pn.widgets.Tabulator:
+    ticks = {column: {"type": "tickCross"} for column, _title in SELECTIONS.values()}
     return pn.widgets.Tabulator(
         df.copy(),
         show_index=False,
@@ -107,13 +117,23 @@ def _year_table(df: pd.DataFrame) -> pn.widgets.Tabulator:
             "method": {"type": "list", "values": OPTIONS[("burn_cost", "method")]},
             "a_priori": {"type": "number", "step": 0.01},
             "manual_dev": {"type": "number", "step": 0.01},
+            **ticks,
         },
+        formatters=dict(ticks),
+        titles={column: title for column, title in SELECTIONS.values()},
         name="Per-year settings",
     )
 
 
 def _read_year_table(df: pd.DataFrame, settings: dict[str, Any]) -> None:
-    """Store only per-year values that differ from the page-level defaults."""
+    """Store only per-year values that differ from the page-level defaults, and each
+    selection's unticked years as its exclusion list (excluded years that are not in the
+    table -- not in the data now -- are kept)."""
+    shown = {int(year) for year in df["modelling_year"]}
+    for key, (column, _title) in SELECTIONS.items():
+        kept = [int(year) for year in settings.get(key) or [] if int(year) not in shown]
+        unticked = [int(row["modelling_year"]) for _, row in df.iterrows() if not row[column]]
+        settings[key] = sorted({*kept, *unticked})
     for map_key, (column, default) in YEAR_MAPS.items():
         if column == "method":
             default = settings["method"]
@@ -180,6 +200,15 @@ def build_model_page(
                                    button_type="primary")
     status = pn.pane.Alert("", alert_type="info", visible=False)
     output_slot = pn.Column(*_output_view(state, model_key), sizing_mode="stretch_width")
+    # The resulting Cape Cod ELR and the years of each selection, above the per-year table.
+    selections = pn.pane.Markdown(
+        burn_cost_selection_summary(state.model_outputs.get(model_key)),
+        name="Burn cost selections", sizing_mode="stretch_width",
+    ) if year_table is not None else None
+
+    def _show_selections() -> None:
+        if selections is not None:
+            selections.object = burn_cost_selection_summary(state.model_outputs.get(model_key))
 
     def _on_run(_event) -> None:
         if not state.is_ready_to_price():
@@ -195,12 +224,13 @@ def build_model_page(
         if year_table is not None:
             merged = {**state.settings_for(model_key), **values}
             _read_year_table(year_table.value, merged)
-            values.update({key: merged[key] for key in YEAR_MAPS})
+            values.update({key: merged[key] for key in (*YEAR_MAPS, *SELECTIONS)})
         # Committed as model-setting changes first when a project is open; the change
         # recalculates the model (and everything else depending on these settings).
         state.update_model_settings(model_key, values)
         state.frozen_bundle = None  # a run always shows live charts, as before
         output_slot[:] = _output_view(state, model_key)
+        _show_selections()
         calc = state.calc.status(model_key)
         output = state.model_outputs.get(model_key)
         if calc.updating:
@@ -220,6 +250,7 @@ def build_model_page(
         # Background progress / a finished simulation: redraw this model's output in place.
         if model_key in changed or (model_key == "aggregate" and "progress" in changed):
             output_slot[:] = _output_view(state, model_key)
+            _show_selections()
             if model_key in changed and status.visible and status.alert_type == "info":
                 status.param.update(object=f"{MODEL_TITLES[model_key]} run complete.",
                                     alert_type="success")
@@ -229,8 +260,10 @@ def build_model_page(
     form: list = [pn.FlexBox(*widgets.values())]
     if year_table is not None:
         form += ["Per-year weights, projection methods, a-priori loss ratios and manual "
-                 "development factors (used when the development source is *manual*):",
-                 year_table]
+                 "development factors (used when the development source is *manual*), and "
+                 "the years in the Cape Cod ELR and in the weighted burn cost — two "
+                 "independent selections (untick a year to leave it out of one):",
+                 selections, year_table]
     return pn.Column(
         f"## {MODEL_TITLES[model_key]}",
         *form,

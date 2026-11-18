@@ -224,7 +224,7 @@ class TestExcel(unittest.TestCase):
             book = load_workbook(path, read_only=True)
             self.assertEqual(book.sheetnames, [
                 "Summary", "Contract", "Layers", "Assumptions", "ByLayerYear",
-                "ExposuresByYear", "ModelHeadlines", "Simulation", "Percentiles",
+                "ExposuresByYear", "ModelHeadlines", "BurnCostByYear", "Simulation", "Percentiles",
                 "Comparison", "Notes", "Changes", "TriangleIncurred", "TrianglePaid",
                 "Provenance"])
             rows = list(book["ByLayerYear"].values)

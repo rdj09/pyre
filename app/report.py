@@ -19,7 +19,8 @@ are inline SVG drawn here (no plotting library). ``write_excel(report, path)`` w
 same content as one sheet per table with ``pyre.io_excel``'s table writer.
 
 Sections, in order: contract and layers (with reinstatement terms), assumptions, results
-by layer and year, simulation percentiles, required premium and reinstatement premium
+by layer and year (with the burn cost by year, its Cape Cod ELR and weighted-burn-cost year
+selections and the ELR), simulation percentiles, required premium and reinstatement premium
 factor, as original vs current, notes, changes, provenance.
 """
 
@@ -40,7 +41,13 @@ import pandas as pd
 
 from app.chart_cache import ChartBundle
 from app.diagnostics import PALETTE
-from app.models_service import MODEL_KEYS, MODEL_TITLES, ModelOutput
+from app.models_service import (
+    BY_YEAR_COLUMNS,
+    MODEL_KEYS,
+    MODEL_TITLES,
+    ModelOutput,
+    burn_cost_selection_summary,
+)
 from app.notes import NOTE_SECTIONS, safe_markdown
 from app.project.bundle import input_hashes, seeds
 from app.project.events import CHANGE_COLUMNS, change_rows
@@ -83,6 +90,12 @@ LAYER_COLUMNS = [
     "signed_line", "sum_insured",
 ]
 COMPARISON_COLUMNS = ["model", "metric", "as_original", "current", "change", "change_pct"]
+# The burn cost's by-year table in the HTML (the workbook's BurnCostByYear has every column).
+BURN_COST_COLUMNS = [
+    "modelling_year", "method", "earned", "latest_incurred_after_terms", "dev_factor",
+    "ultimate", "burn_cost", "weight", "in_weighted_burn_cost", "in_cape_cod_elr",
+    "cape_cod_elr",
+]
 LABELS = {
     "layer_id": "Layer ID", "layer_name": "Layer", "layer_type": "Type",
     "occurrence_attachment": "Occurrence attachment", "occurrence_limit": "Occurrence limit",
@@ -101,9 +114,13 @@ LABELS = {
     "model": "Model", "metric": "Metric", "as_original": "As original", "current": "Current",
     "change": "Change", "change_pct": "Change %", "percentile": "Percentile",
     "value": "Value", "origin_year": "Origin year",
+    "method": "Method", "latest_incurred_after_terms": "Reported after terms",
+    "dev_factor": "Development factor", "ultimate": "Ultimate", "burn_cost": "Burn cost",
+    "weight": "Weight", "in_weighted_burn_cost": "In weighted burn cost",
+    "in_cape_cod_elr": "In Cape Cod ELR", "cape_cod_elr": "Cape Cod ELR",
 }
 _RATIO_COLUMNS = {"loss_ratio", "cession", "written_line", "signed_line"}
-_FACTOR_COLUMNS = {"reinstatement_premium_factor"}
+_FACTOR_COLUMNS = {"reinstatement_premium_factor", "dev_factor"}
 _XOL_FAMILY = {"EXCESS_OF_LOSS", "FRANCHISE_DEDUCTIBLE"}
 MAX_CHANGE_ROWS = 500  # in the HTML; the workbook lists every change
 
@@ -512,7 +529,7 @@ def fmt_value(value: Any) -> str:
     """Numbers readably (thousands separators, 4 significant digits when small)."""
     if _missing(value):
         return "—"
-    if isinstance(value, bool):
+    if isinstance(value, bool) or pd.api.types.is_bool(value):  # numpy's bool too
         return "yes" if value else "no"
     if isinstance(value, int):
         return f"{value:,}"
@@ -569,7 +586,8 @@ def _frame_table(frame: pd.DataFrame, columns: Sequence[str]) -> str:
     if frame is None or frame.empty:
         return '<p class="empty">None.</p>'
     frame = frame.reindex(columns=list(columns))
-    numeric = [pd.api.types.is_numeric_dtype(frame[c]) and c != "layer_name" for c in columns]
+    numeric = [pd.api.types.is_numeric_dtype(frame[c]) and not pd.api.types.is_bool_dtype(frame[c])
+               and c != "layer_name" for c in columns]
     rows = [[_cell(c, v) for c, v in zip(columns, row, strict=True)]
             for row in frame.itertuples(index=False)]
     return _table([LABELS.get(c, c) for c in columns], rows, numeric=numeric)
@@ -767,7 +785,8 @@ def _results_html(report: ReportData) -> str:
              "<h3>Every model's headline figures</h3>",
              _table(["Model", "Metric", "Value"],
                     [(m, k, fmt_value(v)) for m, k, v in report.headline_rows()],
-                    numeric=[False, False, True])]
+                    numeric=[False, False, True]),
+             _burn_cost_html(report)]
     charts = [chart_by_layer_year(report.charts.get("layer.by_layer_year", report.by_layer_year)),
               chart_burn_cost(report.charts.get("layer.burn_cost",
                                                 report.frame("burn_cost", "by_year")))]
@@ -781,6 +800,18 @@ def _results_html(report: ReportData) -> str:
                   _table(["Origin year", *(f"{d} m" for d in devs)], rows,
                          numeric=[False] + [True] * len(devs))]
     return "".join(parts)
+
+
+def _burn_cost_html(report: ReportData) -> str:
+    """The burn cost by year with its two year selections -- the Cape Cod ELR's and the
+    weighted burn cost's -- and the resulting ELR (``""`` without a burn cost)."""
+    frame = report.frame("burn_cost", "by_year")
+    if frame.empty:
+        return ""
+    summary = burn_cost_selection_summary(report.models.get("burn_cost"))
+    return ("<h3>Burn cost by modelling year</h3>"
+            + (markdown_html(summary) if summary else "")
+            + _frame_table(frame, BURN_COST_COLUMNS))
 
 
 def _simulation_html(report: ReportData) -> str:
@@ -1119,6 +1150,8 @@ def excel_sheets(report: ReportData) -> dict[str, tuple[list[str], list[list[Any
                                         ["modelling_year", "written", "earned"])),
         "ModelHeadlines": (["model", "metric", "value"],
                            [[m, k, _xl(v)] for m, k, v in report.headline_rows()]),
+        "BurnCostByYear": (BY_YEAR_COLUMNS,
+                           _frame_rows(report.frame("burn_cost", "by_year"), BY_YEAR_COLUMNS)),
         "Simulation": (SIMULATION_COLUMNS,
                        _frame_rows(report.simulation_frame(), SIMULATION_COLUMNS)),
         "Percentiles": (["layer_id", "layer_name", "percentile", "value"],
