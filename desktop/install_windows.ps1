@@ -40,10 +40,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $SourceDir "Freyja.exe") -PathType L
 if (-not (Split-Path -Parent $InstallDir)) { throw "Refusing to install into a drive root ($InstallDir)." }
 
 # The version shown in Settings > Apps: the package version of the source tree.
+# pyre's version is set once, in the Cargo workspace ([workspace.package]
+# version), and maturin passes it on to the Python package.
 $Version = "0.0.0"
-$About = Join-Path $Root "src\pyre\__about__.py"
-if (Test-Path -LiteralPath $About) {
-    $match = Select-String -LiteralPath $About -Pattern '__version__\s*=\s*"([^"]+)"' | Select-Object -First 1
+$CargoToml = Join-Path $Root "Cargo.toml"
+if (Test-Path -LiteralPath $CargoToml) {
+    $match = Select-String -LiteralPath $CargoToml -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
     if ($match) { $Version = $match.Matches[0].Groups[1].Value }
 }
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +23,10 @@ PWSH = shutil.which("pwsh") or (
     "/opt/pwsh/pwsh" if Path("/opt/pwsh/pwsh").exists() else None
 )
 SCRIPTS = ("build_windows.ps1", "install_windows.ps1", "uninstall_windows.ps1")
+# pyre's one version number: the Cargo workspace's, which maturin hands to Python.
+VERSION = re.search(
+    r'^\s*version\s*=\s*"([^"]+)"', (REPO / "Cargo.toml").read_text(), re.MULTILINE
+).group(1)
 
 
 def _pwsh(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -107,6 +112,9 @@ class TestScriptsRun(unittest.TestCase):
             self.assertTrue((self.target / name).exists(), name)
         marker = json.loads((self.target / "freyja-install.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(marker["name"], "Freyja Pricing Workbench")
+        # Settings > Apps shows the package version, not the 0.0.0 fallback.
+        self.assertEqual(marker["version"], VERSION)
+        self.assertNotEqual(VERSION, "0.0.0")
         # The install ends with the uninstaller's dry run, which found the folder.
         self.assertIn("Dry run: nothing removed.", result.stdout)
         self.assertIn(f"the app folder {self.target}", result.stdout)
