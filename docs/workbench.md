@@ -67,6 +67,15 @@ python -m desktop --project PATH --force  # open it even though another computer
   `desktop/README.md`. The packaged app keeps the legacy database in
   `~/.freyja/workbench.db` (`FREYJA_LEGACY_DB` overrides it) and its log in
   `~/.freyja/logs/desktop.log`, never in its install folder.
+- **Install and uninstall (Windows).** `desktop/build_and_install.cmd` builds and installs;
+  `desktop/install.cmd` installs an existing build. `desktop/install_windows.ps1` installs
+  per user, no administrator rights: the app in `%LOCALAPPDATA%\Programs\Freyja`, a Freyja
+  shortcut on the Desktop and in the Start menu, the uninstaller beside the app, and an
+  entry in Settings > Apps. Uninstall from Settings > Apps, `Uninstall Freyja.cmd` in the
+  app folder, or `desktop/uninstall.cmd`; it removes the app, its shortcuts and its
+  Settings entry, never projects or the legacy database (`-RemoveSettings` also removes
+  `~/.freyja`'s recent list, window storage and logs; `-DryRun` only lists). See
+  `desktop/README.md`.
 
 ## Layout
 
@@ -83,7 +92,7 @@ python -m desktop --project PATH --force  # open it even though another computer
 | `app/main.py` | Entrypoint (`panel serve app/main.py`). Not named `app.py` — Bokeh's script loader would otherwise register the running script as a module named `app`, shadowing the `app` package. |
 | `app/theme.py` | Freyja Consulting branding (Panel-only — colours, type, header/footer, favicon). See "Branding" below. |
 | `app/assets/` | Brand assets: `brand/` (wordmark + favicon SVGs), `fonts/` (self-hosted Montserrat woff2 + licence), `freyja.css` (component stylesheet), `freyja-page.css` (document-level stylesheet). |
-| `desktop/` | Desktop shell (see "Desktop app" above): `launcher.py` (`python -m desktop`), `freyja.spec` + `build_windows.ps1` (Windows build), `README.md`. |
+| `desktop/` | Desktop shell (see "Desktop app" above): `launcher.py` (`python -m desktop`), `freyja.spec` + `build_windows.ps1` (Windows build), `install_windows.ps1` / `uninstall_windows.ps1` (+ `.cmd` launchers), `freyja.ico`, `README.md`. |
 | `scripts/build_brand_assets.py` | Regenerates everything under `app/assets/` — run via `hatch run brand:build`. |
 | `examples/panel_demo/` | Bundled demo CSVs loaded by the "Load demo data" button. |
 

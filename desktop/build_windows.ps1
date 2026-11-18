@@ -9,9 +9,10 @@
       3. installs that wheel with the app extras (panel, excel, curve-fitting, desktop);
       4. runs the test suite against the installed wheel (skip with -SkipTests);
       5. runs PyInstaller with desktop\freyja.spec;
-      6. with -Install: copies dist\Freyja to -InstallDir (default
-         %LOCALAPPDATA%\Programs\Freyja) and puts a "Freyja" shortcut, with the Freyja icon,
-         on the Desktop and in the Start menu.
+      6. with -Install: runs desktop\install_windows.ps1, which copies dist\Freyja to
+         -InstallDir (default %LOCALAPPDATA%\Programs\Freyja), puts a "Freyja" shortcut with
+         the Freyja icon on the Desktop and in the Start menu, adds the uninstaller and
+         registers Freyja in Settings > Apps.
     The result is dist\Freyja\Freyja.exe (copy or zip the whole dist\Freyja folder).
 
     Needs: Python 3.10+ (the "py" launcher or python.exe) and a Rust toolchain
@@ -89,27 +90,9 @@ try {
     Write-Host "Built $Exe" -ForegroundColor Green
 
     # 6. Install: a copy outside the repository (a rebuild or git clean leaves it alone),
-    #    started from Desktop and Start-menu shortcuts that carry the Freyja icon.
+    #    with Desktop and Start-menu shortcuts, the uninstaller and a Settings > Apps entry.
     if ($Install) {
-        $Running = Get-Process -Name "Freyja" -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) }
-        if ($Running) { throw "Freyja is running from $InstallDir; close it and run the script again." }
-        if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
-        New-Item -ItemType Directory -Path (Split-Path $InstallDir -Parent) -Force | Out-Null
-        Copy-Item (Join-Path $Root "dist\Freyja") $InstallDir -Recurse
-        $Installed = Join-Path $InstallDir "Freyja.exe"
-        $Shell = New-Object -ComObject WScript.Shell
-        foreach ($Folder in @([Environment]::GetFolderPath("Desktop"),
-                              [Environment]::GetFolderPath("Programs"))) {
-            $Link = $Shell.CreateShortcut((Join-Path $Folder "Freyja.lnk"))
-            $Link.TargetPath = $Installed
-            $Link.WorkingDirectory = $InstallDir
-            $Link.IconLocation = "$Installed,0"
-            $Link.Description = "Freyja Pricing Workbench"
-            $Link.Save()
-            Write-Host "Shortcut: $(Join-Path $Folder 'Freyja.lnk')" -ForegroundColor Green
-        }
-        Write-Host "Installed $Installed" -ForegroundColor Green
+        & (Join-Path $PSScriptRoot "install_windows.ps1") -SourceDir (Join-Path $Root "dist\Freyja") -InstallDir $InstallDir
     }
 }
 finally {

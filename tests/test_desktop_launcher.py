@@ -430,12 +430,10 @@ class TestPackaging(unittest.TestCase):
         sizes = {data[6 + 16 * i] or 256 for i in range(count)}
         self.assertTrue({16, 32, 48, 256} <= sizes, sizes)
 
-    def test_install_option_copies_the_app_and_adds_shortcuts(self):
+    def test_install_option_runs_the_installer(self):
         script = (REPO / "desktop" / "build_windows.ps1").read_text(encoding="utf-8")
-        for part in ("[switch]$Install", 'Programs\\Freyja', "WScript.Shell",
-                     'GetFolderPath("Desktop")', 'GetFolderPath("Programs")',
-                     '"$Installed,0"', "Freyja.lnk"):
-            self.assertIn(part, script)
+        self.assertIn("[switch]$Install", script)
+        self.assertIn('"install_windows.ps1"', script)  # shortcuts etc.: test_desktop_install_scripts
 
 
 class TestMain(unittest.TestCase):

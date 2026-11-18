@@ -38,9 +38,27 @@ powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1
 
 Or just double-click `desktop\build_and_install.cmd`: it runs the script with `-Install -SkipTests` and logs the steps to `dist\build-log.txt`.
 
-Add `-Install` to also copy the app to `%LOCALAPPDATA%\Programs\Freyja` (or
-`-InstallDir <folder>`) and put a **Freyja** shortcut with the Freyja icon on the Desktop and
-in the Start menu — double-click it to start the app. Close Freyja before reinstalling.
+Add `-Install` to also install it for your Windows user (no administrator rights needed):
+the app goes to `%LOCALAPPDATA%\Programs\Freyja` (or `-InstallDir <folder>`), a **Freyja**
+shortcut with the Freyja icon goes on the Desktop and in the Start menu — double-click it to
+start the app — and Freyja is registered in **Settings > Apps** with its uninstaller. Close
+Freyja before reinstalling. To install an app you have already built, without building again,
+double-click `desktop\install.cmd` (it runs `desktop\install_windows.ps1`).
+
+## Uninstall
+
+Any of these removes the app folder, the Desktop and Start-menu shortcuts and the Settings >
+Apps entry, after asking first:
+
+- **Settings > Apps > Installed apps > Freyja Pricing Workbench > Uninstall** (or right-click
+  Freyja in the Start menu > Uninstall);
+- double-click **`Uninstall Freyja.cmd`** in `%LOCALAPPDATA%\Programs\Freyja`;
+- double-click `desktop\uninstall.cmd` in the repository.
+
+Your projects are never removed, nor is the legacy database. Freyja's own settings in
+`%USERPROFILE%\.freyja` (recent projects, window storage, logs) are kept unless you run
+`desktop\uninstall_windows.ps1 -RemoveSettings`. `-DryRun` lists what would be removed and
+removes nothing; `-Yes` skips the questions (and closes a running Freyja).
 
 The script creates `.venv-desktop`, builds the pyre wheel with `maturin build --release`,
 installs it with the `panel`, `excel`, `curve-fitting` and `desktop` extras, runs the test
