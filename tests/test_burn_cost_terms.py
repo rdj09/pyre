@@ -137,11 +137,14 @@ class TestStopLoss(_Case):
 
 class TestCapeCodWithAggregateDeductible(_Case):
     """1m xs 1m, AAD 0.5m, no aggregate limit, simple Cape Cod. E = 1 per year keeps the
-    prior readable (burn cost = U). The prior is ``cape_cod_prior_algo``'s own formula
-    (unchanged here), fed the POST-terms losses:
+    prior readable (burn cost = U). The prior is the Stanard-Buhlmann ELR (trend factors 1:
+    the data is already trended), fed the POST-terms losses:
 
-        prior = sum(C_i d_i / E_i) / sum(E_i / d_i)
-        U_i   = C_i + (1 - 1/d_i) x prior x E_i
+        ELR = sum(C_i) / sum(E_i / d_i)
+        U_i = C_i + (1 - 1/d_i) x ELR x E_i
+
+    (Until the Stanard-Buhlmann fix this pinned the old prior sum(C_i d_i / E_i) /
+    sum(E_i / d_i), which mixed units: see tests/test_cape_cod_stanard_buhlmann.py.)
     """
 
     YEARS = (
@@ -156,14 +159,16 @@ class TestCapeCodWithAggregateDeductible(_Case):
         layer = _layer(aad=0.5 * M)
         data = _experience_data(layer, self.YEARS, exposure=1.0)
         self.assert_reported_matches_experience_rating(data, layer, self.C)
-        # prior = (0.5m x 1 + 1.3m x 1.25 + 0 x 2) / (1/1 + 1/1.25 + 1/2)
-        #       = 2.125m / 2.3 = 923,913.043...
-        prior = 2.125 * M / 2.3
+        # ELR = (0.5m + 1.3m + 0) / (1/1 + 1/1.25 + 1/2)
+        #     = 1.8m / 2.3 = 782,608.695...
+        elr = 1.8 * M / 2.3
         expected = [
             0.5 * M,                      # d = 1: U = C = 0.5m
-            1.3 * M + 0.2 * prior,        # 1.3m + (1 - 0.8) x prior = 1,484,782.61
-            0.0 + 0.5 * prior,            # 0 + (1 - 0.5) x prior = 461,956.52
+            1.3 * M + 0.2 * elr,          # 1.3m + (1 - 0.8) x ELR = 1,456,521.74
+            0.0 + 0.5 * elr,              # 0 + (1 - 0.5) x ELR = 391,304.35
         ]
+        # The ultimates add up to ELR x sum(E) = 3 x ELR = 2,347,826.09.
+        self.assert_close(sum(expected), 3 * elr)
         for method in (ProjectionMethods.SIMPLE_CAPE_COD,
                        ProjectionMethods.GENERALISED_CAPE_COD):  # decay 0: same weights
             with self.subTest(method=method.name):
@@ -173,8 +178,8 @@ class TestCapeCodWithAggregateDeductible(_Case):
         default = BurnCostModel(data, layer.layer_id,
                                 development_pattern=_by_year(self.DEV)).calculate_burn_cost()
         self.assert_by_year(default, _by_year(expected))
-        # Ignoring the AAD (the old numbers) the prior would be (1m + 2.25m + 0.8m) / 2.3.
-        self.assertNotAlmostEqual(default[FIRST_YEAR + 2], 0.5 * 4.05 * M / 2.3)
+        # Ignoring the AAD (R = 1m, 1.8m, 0.4m) the ELR would be 3.2m / 2.3.
+        self.assertNotAlmostEqual(default[FIRST_YEAR + 2], 0.5 * 3.2 * M / 2.3)
 
 
 class TestDefaultTermsUnchanged(_Case):
