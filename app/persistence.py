@@ -57,7 +57,6 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 
-
 @dataclass
 class VersionSave:
     """One saved version whose results may still be on their way (``state.version_saves``).
@@ -335,11 +334,18 @@ def notes_for_new_version(state: WorkbenchState) -> list[NoteRecord]:
     return records
 
 
-def save_kwargs(state: WorkbenchState) -> dict[str, Any]:
-    """The extra ``save_version`` arguments for the current session."""
+def save_kwargs(
+    state: WorkbenchState,
+    *,
+    model_runs: Optional[dict[str, Any]] = None,
+    charts: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """The extra ``app.db.save_version`` arguments for the current session (``model_runs``
+    / ``charts``: instead of every shown model run and chart -- a save while simulating
+    stores only the final ones)."""
     return {
-        "model_runs": state.model_runs_payload(),
-        "charts": bundle_to_payloads(state.chart_bundle()),
+        "model_runs": state.model_runs_payload() if model_runs is None else model_runs,
+        "charts": bundle_to_payloads(state.chart_bundle()) if charts is None else charts,
         "view_state": state.view_state,
         "notes": notes_for_new_version(state),
     }

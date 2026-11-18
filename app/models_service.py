@@ -443,10 +443,6 @@ def claim_counts(trended_claims: Claims, exposure_years: Sequence[int]) -> dict[
     return counts
 
 
-def _claim_counts(data: ExperienceModelData) -> dict[int, int]:
-    return claim_counts(data.trended_claims, list(data.exposures.modelling_years))
-
-
 def _severity_cdf(fit: FitResult, x: float) -> float:
     p = fit.parameters
     if fit.distribution == SeverityDistribution.LOGNORMAL:

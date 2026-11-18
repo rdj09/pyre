@@ -562,10 +562,6 @@ class ProjectStore:
         self._refresh()
         return result
 
-    def next_dataset_id(self) -> int:
-        self._refresh()
-        return max(self._datasets, default=0) + 1
-
     def find_dataset(self, entity: str, sha256: str) -> Optional[Dataset]:
         self._refresh()
         return next(

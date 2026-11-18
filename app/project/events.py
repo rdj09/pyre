@@ -56,7 +56,6 @@ CHANGE_KINDS = EDIT_KINDS | {"load_dataset", "revert_cell", "revert_all", "resto
 KINDS = CHANGE_KINDS | {"undo", "redo"}
 
 ACTIVE, UNDONE, REVERTED, SUPERSEDED = "active", "undone", "reverted", "superseded"
-STATUSES = (ACTIVE, UNDONE, REVERTED, SUPERSEDED)
 # ``record_key`` of contract-metadata edits (there is one contract per project).
 CONTRACT_KEY = "contract"
 

@@ -24,7 +24,6 @@ import panel as pn
 from bokeh.models.widgets.tables import NumberFormatter
 
 from app.audit import EditRecord
-from app.chart_cache import bundle_to_payloads
 from app.db import (
     DB_PATH,
     IncompatibleSnapshotError,
@@ -38,8 +37,8 @@ from app.models_service import MODEL_TITLES, experience_output
 from app.pages.notes import build_notes_editor
 from app.persistence import (
     legacy_save_runs,
-    notes_for_new_version,
     recompute_saved,
+    save_kwargs,
     save_project_version,
     write_recompute,
 )
@@ -135,10 +134,12 @@ def _save_current(state: WorkbenchState, label: str) -> int:
         contract_metadata=snapshot.contract_metadata,
         layers=state.original_layers if state.original_layers is not None else snapshot.layers,
     )
-    notes = notes_for_new_version(state)
     db_path = DB_PATH
+    notes: list = []
 
     def write(runs: dict, charts: Optional[dict]) -> int:
+        extras = save_kwargs(state, model_runs=runs, charts=charts)
+        notes.extend(extras["notes"])
         return save_version(
             db_path,
             snapshot,
@@ -146,10 +147,7 @@ def _save_current(state: WorkbenchState, label: str) -> int:
             parent_id=state.loaded_version_id,
             original=original,
             edit_log=state.edit_log,
-            model_runs=runs,
-            charts=charts if charts is not None else bundle_to_payloads(state.chart_bundle()),
-            view_state=state.view_state,
-            notes=notes,
+            **extras,
         )
 
     new_version_id = legacy_save_runs(state, db_path, write)

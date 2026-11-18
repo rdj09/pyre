@@ -392,7 +392,6 @@ class LiveCalc:
         self._snapshots: list[Snapshot] = []
         self._snapshot_serials = itertools.count(1)
         self._watchers: dict[str, Callable[[set[str]], None]] = {}
-        self.last_refresh_seconds = 0.0
         self.refresh_count = 0
         self._serial = next(_SERIALS)  # names this calculator's worker channels
 
@@ -496,7 +495,6 @@ class LiveCalc:
         (at once with ``force``, which also drops every memoised value -- "Recalculate
         now"). Returns the changed keys. Watchers are told only with ``notify`` (a
         change made in a callback is followed by that callback's own page rebuild)."""
-        started = time.perf_counter()
         if force:
             self.memo.clear()
             for pg in self.graphs.values():
@@ -506,7 +504,6 @@ class LiveCalc:
             pg.update(self.inputs(name))
             changed |= self._evaluate(name, immediate=force)
         changed |= self._push()
-        self.last_refresh_seconds = time.perf_counter() - started
         self.refresh_count += 1
         if force:
             changed |= self.poll()

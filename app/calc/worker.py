@@ -170,8 +170,6 @@ class Job:
         self.history: list[Progress] = []
         self.cancelled = False
         self.error: Optional[str] = None
-        self.started_at = time.perf_counter()
-        self.finished_at: Optional[float] = None
         self._chunks: list[Any] = []
         self._buffer: dict[int, ChunkResult] = {}
         self._ceded: dict[int, list[float]] = {}
@@ -232,8 +230,6 @@ class Job:
                 self._ceded.setdefault(lid, []).extend(values)
             n_done = sum(c.n_years for c in self._chunks)
             done = len(self._chunks) == self.spec.n_chunks
-            if done:
-                self.finished_at = time.perf_counter()
             self.latest = Progress(
                 self.channel, self.generation, self.spec.key, n_done, self.spec.n_years,
                 chunk.index, {lid: _stats(v) for lid, v in self._ceded.items()}, done,
