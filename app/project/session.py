@@ -169,10 +169,13 @@ class ProjectSession:
             dataset_id = d.dataset_id
             if dataset_id is not None and dataset_id < 0:
                 dataset_id = resolved[-dataset_id - 1]
+            target = d.target_seq
+            if d.kind == "set" and target == ev.GROUP_LEADER:  # grouped with the first draft
+                target = last + 1
             trial_events.append(
                 replace(
                     d, seq=last + i + 1, dataset_id=dataset_id, ts=d.ts or ts,
-                    user=d.user or user,
+                    user=d.user or user, target_seq=target,
                 )
             )
         # The edited frame, cached for the trial replay under the seq this edit will get. It
@@ -272,6 +275,48 @@ class ProjectSession:
             dataset_id=self._dataset_id(entity),
         )
         return self._commit([draft], hint=(entity, new_frame, rebuilt))[0]
+
+    def set_cells(
+        self, entity: str, cells: Sequence[tuple[int, str, Any]]
+    ) -> list[Event]:
+        """Edit several claims/exposures cells as ONE change -- one undo step (a paste).
+
+        ``cells``: ``(positional row, column, value)`` in order; each is validated against the
+        frame as the earlier ones left it, so the whole paste is accepted or none of it.
+        No-op cells are skipped; a cell named twice is refused. Returns the stored events
+        (``[]`` when nothing changed); the first leads the group, the rest name it.
+        """
+        if entity not in ("claims", "exposures"):
+            raise EditRejected(f"cells of {entity!r} are not edited by row")
+        frame = self.state.claims_frame if entity == "claims" else self.state.exposures_frame
+        if frame is None:
+            raise EditRejected(f"no {entity} loaded")
+        current: Any = self.state.claims if entity == "claims" else self.state.exposures
+        apply = apply_claims_edit if entity == "claims" else apply_exposures_edit
+        drafts: list[Event] = []
+        seen: set[tuple] = set()
+        for row, column, value in cells:
+            frame, current, rec = apply(frame, row, column, value, current)
+            if rec is None:
+                continue
+            ident = ev.cell_identity(entity, rec.record_key, column)
+            if ident in seen:
+                raise EditRejected(f"{rec.record_key} {column} is pasted more than once")
+            seen.add(ident)
+            drafts.append(Event(
+                seq=0, kind="set", entity=entity, record_key=rec.record_key, field=column,
+                old_value=to_jsonable(rec.old_value), new_value=to_jsonable(rec.new_value),
+                dataset_id=self._dataset_id(entity),
+                target_seq=ev.GROUP_LEADER if drafts else None,
+            ))
+        if not drafts:
+            return []
+        hint = (entity, frame, current) if len(drafts) == 1 else None
+        return self._commit(drafts, hint=hint)
+
+    def group_size(self, seq: int) -> int:
+        """How many cell edits the change ``seq`` made (a paste's leader: all of them)."""
+        return 1 + sum(1 for e in self.store.events() if e.kind == "set" and e.target_seq == seq)
 
     def row_of(self, entity: str, record_key: str) -> int:
         """Positional row of a record key in the current claims/exposures frame."""

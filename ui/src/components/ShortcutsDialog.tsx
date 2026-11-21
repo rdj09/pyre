@@ -14,6 +14,7 @@ export const SHORTCUTS: [string[], string][] = [
   [["Arrows"], "Move between cells in a grid"],
   [["Enter"], "Edit the cell, or save and move down"],
   [["Tab"], "Save and move right"],
+  [["Ctrl", "V"], "Paste a block copied from Excel, from the selected cell (one undo step)"],
   [["Esc"], "Cancel the edit, or close a dialog"],
   [["?"], "Show this list"],
 ];

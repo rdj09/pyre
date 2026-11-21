@@ -127,6 +127,33 @@ class TestEditingInTheBrowser(unittest.TestCase):
         self.assertIn("CLM001 at 24 months", text)
         self.assertEqual(self.errors, [])
 
+    def paste(self, r: int, c: int, text: str) -> None:
+        self.page.locator(f"#cell-{r}-{c}").click()
+        self.page.evaluate(
+            """([id, text]) => {
+                const dt = new DataTransfer();
+                dt.setData('text/plain', text);
+                const init = {clipboardData: dt, bubbles: true, cancelable: true};
+                document.getElementById(id).dispatchEvent(new ClipboardEvent('paste', init));
+            }""", [f"cell-{r}-{c}", text])
+
+    def test_6_paste_from_excel_is_one_undo_step(self):
+        self.page.goto(self.server.url + "claims")
+        self.page.wait_for_selector(f"#cell-0-{INCURRED}")
+        before = self.cell(1, INCURRED)
+        self.paste(0, INCURRED, "275,000\r\n65000\r\n")
+        self.wait_cell(0, INCURRED, "275,000")
+        self.wait_cell(1, INCURRED, "65,000")
+        self.page.get_by_role("button", name="Undo paste of 2 cells").wait_for(timeout=5000)
+        self.page.locator("#cell-0-0").click()
+        self.page.keyboard.press("Control+z")
+        self.wait_cell(1, INCURRED, before)
+        self.assertNotEqual(self.cell(0, INCURRED), "275,000")
+        # A block that runs into a read-only column is refused whole, with a message.
+        self.paste(0, INCURRED - 1, "1\t2\t3\t4\t5\t6\t7\t8\t9\t10")
+        self.page.get_by_role("alert").first.wait_for(timeout=5000)
+        self.assertEqual(self.errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

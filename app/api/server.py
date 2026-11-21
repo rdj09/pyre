@@ -228,6 +228,20 @@ class CellHandler(BaseHandler):
         self.run(lambda: self.api.cell_history(entity, key, field))
 
 
+class CellsHandler(BaseHandler):
+    """``POST /api/cells``: a paste, ``{"entity", "cells": [{"key", "field", "value"}]}``."""
+
+    def post(self) -> None:
+        body = self.body()
+        cells = body.get("cells")
+        if not isinstance(body.get("entity"), str) or not isinstance(cells, list) or not all(
+            isinstance(c, dict) for c in cells
+        ):
+            self.reply({"error": "entity and a list of cells are required"}, 400)
+            return
+        self.run(lambda: self.api.set_cells(body["entity"], cells))
+
+
 class CommandHandler(BaseHandler):
     """``POST /api/<undo|redo|recalculate|revert-all>``."""
 
@@ -292,6 +306,7 @@ def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
         (r"/api/grid/([a-z]+)", GridHandler, kw),
         (r"/api/cell/?", CellHandler, kw),
         (r"/api/cell/(revert|history)", CellHandler, kw),
+        (r"/api/cells", CellsHandler, kw),
         (r"/api/(undo|redo|recalculate|revert-all)", CommandHandler, kw),
         (r"/api/changes", ChangesHandler, kw),
         (r"/", FrontEndHandler, kw),

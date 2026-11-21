@@ -247,6 +247,8 @@ export const api = {
   setCell: (entity: string, key: string, field: string, value: unknown) =>
     request<{ changed: boolean; state: Snapshot }>("POST", "/api/cell",
       { entity, key, field, value }),
+  setCells: (entity: string, cells: { key: string; field: string; value: unknown }[]) =>
+    request<{ changed: number; state: Snapshot }>("POST", "/api/cells", { entity, cells }),
   revertCell: (entity: string, key: string, field: string) =>
     request<{ changed: boolean; state: Snapshot }>("POST", "/api/cell/revert",
       { entity, key, field }),

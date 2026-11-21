@@ -134,3 +134,31 @@ export function yearsText(years: number[]): string {
   if (!years.length) return "—";
   return years.length === 1 ? String(years[0]) : `${years[0]} to ${years[years.length - 1]}`;
 }
+
+/**
+ * Rows of cells from the clipboard, as Excel and Google Sheets copy them: tab-separated,
+ * one line per row, a quoted cell may hold tabs, new lines and doubled quotes. The final
+ * line break Excel adds is dropped.
+ */
+export function parseClipboard(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  let i = 0;
+  const src = text.replace(/\r\n?/g, "\n");
+  while (i < src.length) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"' && src[i + 1] === '"') { cell += '"'; i += 2; continue; }
+      if (ch === '"') { quoted = false; i += 1; continue; }
+      cell += ch; i += 1; continue;
+    }
+    if (ch === '"' && cell === "") { quoted = true; i += 1; continue; }
+    if (ch === "\t") { row.push(cell); cell = ""; i += 1; continue; }
+    if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; i += 1; continue; }
+    cell += ch; i += 1;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}

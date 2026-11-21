@@ -7,6 +7,10 @@ same result; the optional ``MaterialCache`` only memoises objects rebuilt from f
 Linear undo, like a text editor:
 
 * a *change* event (``CHANGE_KINDS``) is pushed on the undo stack and clears the redo stack;
+* a *group* (a paste) is one step: a ``set`` whose ``target_seq`` names an earlier ``set``
+  (its *leader*) joins the leader's step instead of being pushed. Members follow their
+  leader with nothing in between, and each touches its own cell. Undo and redo name the
+  leader; every member is undone, redone and given a status with it;
 * ``undo`` pops the latest change (its ``target_seq`` names it) onto the redo stack and
   ``redo`` pushes the latest undone change back;
 * the working state is the in-order application of the undo stack's effects:
@@ -214,10 +218,41 @@ def cell_identity(entity: Optional[str], record_key: Optional[str], field: Optio
 
 @dataclass
 class _History:
-    undo: list[int]
+    undo: list[int]  # steps: change seqs, a group by its leader
     redo: list[int]
     at_cursor: dict[int, tuple[int, ...]]
     after: dict[int, tuple[int, ...]]
+    members: dict[int, tuple[int, ...]] = field(default_factory=dict)  # leader -> group
+
+    def expand(self, steps: Iterable[int]) -> list[int]:
+        """The change seqs of ``steps`` (a group's leader stands for all its members)."""
+        out: list[int] = []
+        for seq in steps:
+            out.extend(self.members.get(seq, (seq,)))
+        return out
+
+
+GROUP_LEADER = -1  # draft ``target_seq`` of a group member: "the first draft of this commit"
+
+
+def group_leaders(events: Sequence[Event]) -> dict[int, int]:
+    """``{member seq: leader seq}`` for every grouped ``set`` (see the module docstring);
+    ``ReplayError`` for a member that does not directly follow its group."""
+    leaders: dict[int, int] = {}
+    previous: Optional[Event] = None
+    for ev in events:
+        if ev.kind == "set" and ev.target_seq is not None:
+            leader = ev.target_seq
+            after_leader = (previous is not None and previous.seq == leader
+                            and previous.kind == "set" and previous.target_seq is None)
+            after_member = previous is not None and leaders.get(previous.seq) == leader
+            if not (after_leader or after_member):
+                raise ReplayError(
+                    f"set #{ev.seq} is grouped with #{leader} but does not follow its group"
+                )
+            leaders[ev.seq] = leader
+        previous = ev
+    return leaders
 
 
 def _history(events: Sequence[Event], capture_after: Iterable[int] = ()) -> _History:
@@ -225,6 +260,8 @@ def _history(events: Sequence[Event], capture_after: Iterable[int] = ()) -> _His
         {e.target_seq for e in events if e.kind == "restore_version" and e.target_seq is not None}
     )
     capture = set(capture_after)
+    leaders = group_leaders(events)
+    members: dict[int, tuple[int, ...]] = {}
     undo: list[int] = []
     redo: list[int] = []
     at_cursor: dict[int, tuple[int, ...]] = {}
@@ -236,7 +273,10 @@ def _history(events: Sequence[Event], capture_after: Iterable[int] = ()) -> _His
             ci += 1
         if ev.kind not in KINDS:
             raise ReplayError(f"event #{ev.seq} has unknown kind {ev.kind!r}")
-        if ev.kind == "undo":
+        if ev.seq in leaders:  # joins its leader's step (the top of the undo stack)
+            leader = leaders[ev.seq]
+            members[leader] = members.get(leader, (leader,)) + (ev.seq,)
+        elif ev.kind == "undo":
             if not undo:
                 raise ReplayError(f"undo #{ev.seq} has nothing to undo")
             if ev.target_seq is not None and ev.target_seq != undo[-1]:
@@ -260,7 +300,7 @@ def _history(events: Sequence[Event], capture_after: Iterable[int] = ()) -> _His
     while ci < len(cursors):
         at_cursor[cursors[ci]] = tuple(undo)
         ci += 1
-    return _History(undo, redo, at_cursor, after)
+    return _History(undo, redo, at_cursor, after, members)
 
 
 # ---------------------------------------------------------------------------------------
@@ -281,15 +321,18 @@ class _Effective:
 
 
 class _Folder:
-    def __init__(self, by_seq: Mapping[int, Event], at_cursor: Mapping[int, tuple[int, ...]]):
+    def __init__(self, by_seq: Mapping[int, Event], at_cursor: Mapping[int, tuple[int, ...]],
+                 members: Optional[Mapping[int, tuple[int, ...]]] = None):
         self.by_seq = by_seq
         self.at_cursor = at_cursor
+        self.members = members or {}
         self._memo: dict[int, _Effective] = {}
 
     def fold(self, stack: Sequence[int]) -> _Effective:
         eff = _Effective()
-        for seq in stack:
-            self._apply(eff, self.by_seq[seq])
+        for step in stack:
+            for seq in self.members.get(step, (step,)):
+                self._apply(eff, self.by_seq[seq])
         return eff
 
     def _version_state(self, ev: Event) -> _Effective:
@@ -611,7 +654,7 @@ def replay(
     ordered = _ordered(events)
     by_seq = {e.seq: e for e in ordered}
     hist = _history(ordered)
-    folder = _Folder(by_seq, hist.at_cursor)
+    folder = _Folder(by_seq, hist.at_cursor, hist.members)
     eff = folder.fold(hist.undo)
 
     active = [by_seq[s] for s in eff.edits]
@@ -642,7 +685,7 @@ def replay(
             raise ReplayError(f"setting #{e.seq} needs a model key and a field")
         state.settings.setdefault(e.record_key, {})[e.field] = copy.deepcopy(e.new_value)
 
-    stack = set(hist.undo)
+    stack = set(hist.expand(hist.undo))
     active_edits = set(eff.edits)
     active_loads = set(eff.loaded_by.values())
     for e in ordered:
@@ -768,10 +811,12 @@ def cell_history(
     """
     ordered = _ordered(events)
     by_seq = {e.seq: e for e in ordered}
+    leaders = group_leaders(ordered)
     relevant: set[int] = set()
+    steps: set[int] = set()  # undo/redo targets that touch the cell (a group by its leader)
     for e in ordered:
         if e.kind in ("undo", "redo"):
-            if e.target_seq in relevant:
+            if e.target_seq in relevant or e.target_seq in steps:
                 relevant.add(e.seq)
         elif e.kind == "restore_version":
             relevant.add(e.seq)
@@ -783,8 +828,9 @@ def cell_history(
                 relevant.add(e.seq)
         elif _touches(e, entity, record_key, field):
             relevant.add(e.seq)
+            steps.add(leaders.get(e.seq, e.seq))
     hist = _history(ordered, capture_after=relevant)
-    folder = _Folder(by_seq, hist.at_cursor)
+    folder = _Folder(by_seq, hist.at_cursor, hist.members)
     rows: list[dict[str, Any]] = []
     last: Any = None
     for seq in sorted(relevant):

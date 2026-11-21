@@ -15,7 +15,7 @@ import {
 } from "react";
 import type { Column, EditMark, Grid, GridRow } from "../lib/api";
 import {
-  editText, formatCell, formatTimestamp, ParseError, parseInput, type Scale,
+  editText, formatCell, formatTimestamp, ParseError, parseClipboard, parseInput, type Scale,
 } from "../lib/format";
 
 export interface DisplayRow {
@@ -44,6 +44,9 @@ interface DataGridProps {
   onRevert: (target: CellTarget) => void;
   onSelect: (target: CellTarget | null) => void;
   onShowHistory: (target: CellTarget) => void;
+  /** A paste of ``rows`` (already parsed by column) starting at the active cell. */
+  onPaste: (cells: { key: string; field: string; value: unknown }[], size: string) => void;
+  onPasteError: (message: string) => void;
   label: string;
 }
 
@@ -60,7 +63,8 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataGrid(
-  { grid, scale, density, filter, onEdit, onRevert, onSelect, onShowHistory, label }, ref,
+  { grid, scale, density, filter, onEdit, onRevert, onSelect, onShowHistory, onPaste, onPasteError,
+    label }, ref,
 ) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLInputElement>(null);
@@ -279,6 +283,46 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
     event.preventDefault();
   };
 
+  // Paste from Excel: the block lands with its top-left corner on the active cell, down the
+  // rows as shown (filtered, expanded) and across the columns. Every value is checked first;
+  // the whole block is then saved as one change (one undo step).
+  const onGridPaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
+    if (editing || !active) return;
+    const text = event.clipboardData.getData("text/plain");
+    if (!text) return;
+    event.preventDefault();
+    const block = parseClipboard(text);
+    const cells: { key: string; field: string; value: unknown }[] = [];
+    for (let i = 0; i < block.length; i++) {
+      const display = rows[active.r + i];
+      if (!display) {
+        onPasteError(`The pasted block has ${block.length} rows; only ${rows.length - active.r} fit below the selected cell.`);
+        return;
+      }
+      for (let j = 0; j < block[i].length; j++) {
+        const column = columns[active.c + j];
+        if (!column) {
+          onPasteError(`The pasted block is ${block[i].length} columns wide; only ${columns.length - active.c} fit to the right.`);
+          return;
+        }
+        if (!cellEditable(display, column)) {
+          onPasteError(`The pasted block covers ${column.label}, which cannot be edited${display.kind === "child" ? " on a development row" : ""}.`);
+          return;
+        }
+        try {
+          cells.push({ key: display.row.key, field: column.key,
+            value: parseInput(block[i][j], column.kind) });
+        } catch (e) {
+          const where = rowLabelOf(display, column);
+          onPasteError(`${where}, ${column.label}: ${e instanceof ParseError ? e.message : String(e)}`);
+          return;
+        }
+      }
+    }
+    const width = Math.max(...block.map((r) => r.length));
+    onPaste(cells, `${block.length} × ${width}`);
+  };
+
   const onEditorKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     event.stopPropagation();
     if (event.key === "Enter") { event.preventDefault(); commit("down"); }
@@ -335,6 +379,7 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
       aria-colcount={columns.length}
       tabIndex={0}
       onKeyDown={onGridKey}
+      onPaste={onGridPaste}
       onFocus={() => { if (!active && rows.length) setActive({ r: 0, c: 0 }); }}
       aria-activedescendant={active ? `cell-${active.r}-${active.c}` : undefined}
       style={{ ["--row" as string]: `${rowHeight}px` }}

@@ -73,6 +73,16 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
     }
   }, [entity, store]);
 
+  const onPaste = useCallback((cells: { key: string; field: string; value: unknown }[], size: string) => {
+    store.run(() => api.setCells(entity, cells)).then((r) => {
+      if (!r) return;
+      store.accept(r.state);
+      store.toast(r.changed ? `Pasted ${r.changed.toLocaleString("en-GB")} cells (${size}) as one change.`
+        : "The pasted values match what is there: nothing changed.",
+      r.changed ? "success" : "info", r.changed ? { label: "Undo", run: store.undo } : undefined);
+    });
+  }, [entity, store]);
+
   const toCell = useCallback((t: CellTarget | null) => t && ({ entity, ...t }), [entity]);
 
   const onRevert = useCallback((t: CellTarget) => {
@@ -141,6 +151,7 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
                   filter={filter} onEdit={onEdit} onRevert={onRevert}
                   onSelect={(t) => store.select(toCell(t))}
                   onShowHistory={(t) => { store.select(toCell(t)); store.setInspectorOpen(true); }}
+                  onPaste={onPaste} onPasteError={(m) => store.toast(`Nothing was pasted. ${m}`, "danger")}
                   label={title} />
       )}
       <div className="grid__footer">
@@ -150,7 +161,7 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
             : health ? `${health.count.toLocaleString("en-GB")} exposures` : ""}
           {filter && grid ? `, filtered` : ""}
         </span>
-        <span>{shown ? "Double-click or press Enter to edit. Right-click for the history." : ""}</span>
+        <span>{shown ? "Double-click or press Enter to edit. Ctrl+V pastes a block from Excel. Right-click for the history." : ""}</span>
       </div>
     </div>
   );

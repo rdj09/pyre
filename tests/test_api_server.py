@@ -72,6 +72,15 @@ class TestRoutes(ApiServerTestCase):
         self.assertTrue(undo["done"].startswith("Undone"))
         self.assertEqual(self.json(self.fetch("/api/changes?limit=5"))[0]["status"], "undone")
 
+    def test_paste(self):
+        self.post("/api/projects/demo")
+        response = self.post("/api/cells", {"entity": "exposures", "cells": [
+            {"key": "EXP2022", "field": "exposure_value", "value": 1_100_000},
+            {"key": "EXP2023", "field": "exposure_value", "value": 1_300_000}]})
+        self.assertEqual(response.code, 200)
+        self.assertEqual(self.json(response)["changed"], 2)
+        self.assertEqual(self.post("/api/cells", {"entity": "claims"}).code, 400)
+
     def test_bad_edit_is_a_400_with_a_message(self):
         self.post("/api/projects/demo")
         response = self.post("/api/cell", {"entity": "claims", "key": "CLM001|24",

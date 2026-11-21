@@ -37,6 +37,7 @@ DEMO_NAME = "Demo XoL"
 
 _REJECTED = (EditRejected, KeyError, ValueError, TypeError, IndexError, ProjectError)
 ENTITIES = ("claims", "exposures")
+MAX_PASTE_CELLS = 20_000
 VIEWS = ("by_claim", "by_row")
 
 
@@ -454,6 +455,31 @@ class WorkbenchApi:
         result = self._command(lambda p: p.set_cell(entity, row, field, value))
         return {"changed": result is not None, "state": self.snapshot()}
 
+    def set_cells(self, entity: str, cells: list[Mapping[str, Any]]) -> dict[str, Any]:
+        """A paste: ``cells`` = ``[{"key", "field", "value"}, ...]`` saved as ONE change
+        (one undo step), all or nothing."""
+        if entity not in ENTITIES:
+            raise ApiError(f"Cells of {entity!r} cannot be edited here.")
+        if not cells:
+            raise ApiError("There is nothing to paste.")
+        if len(cells) > MAX_PASTE_CELLS:
+            raise ApiError(f"Paste at most {MAX_PASTE_CELLS:,} cells at a time.")
+        session = self._session()
+        editable = {c.key for c in (CLAIMS_COLUMNS if entity == "claims" else EXPOSURE_COLUMNS)
+                    if c.editable}
+        resolved = []
+        for cell in cells:
+            key, field = str(cell.get("key", "")), str(cell.get("field", ""))
+            if field not in editable:
+                raise ApiError(f"The pasted range covers {_label(field)}, which cannot be edited.")
+            try:
+                row = session.row_of(entity, key)
+            except _REJECTED as exc:
+                raise ApiError(str(exc)) from exc
+            resolved.append((row, field, cell.get("value")))
+        result = self._command(lambda p: p.set_cells(entity, resolved))
+        return {"changed": len(result or []), "state": self.snapshot()}
+
     def revert_cell(self, entity: str, key: str, field: str) -> dict[str, Any]:
         result = self._command(lambda p: p.revert_cell(entity, key, field))
         return {"changed": result is not None, "state": self.snapshot()}
@@ -470,7 +496,10 @@ class WorkbenchApi:
         if not stack:
             return None
         event = next((e for e in session.store.events() if e.seq == stack[-1]), None)
-        return None if event is None else describe_change(event)
+        if event is None:
+            return None
+        size = session.group_size(event.seq) if event.kind == "set" else 1
+        return f"paste of {size:,} cells" if size > 1 else describe_change(event)
 
     def undo(self) -> dict[str, Any]:
         self._session()

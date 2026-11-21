@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  ParseError, compact, formatAmount, formatCell, formatDate, formatPercent, parseInput,
-  yearsText,
+  ParseError, compact, formatAmount, formatCell, formatDate, formatPercent, parseClipboard,
+  parseInput, yearsText,
 } from "./format";
 
 describe("formatting", () => {
@@ -66,5 +66,22 @@ describe("parsing what the user typed", () => {
   it("keeps text, blank as null", () => {
     expect(parseInput(" Closed ", "text")).toBe("Closed");
     expect(parseInput("", "text")).toBeNull();
+  });
+});
+
+describe("reading the clipboard", () => {
+  it("reads Excel's tab-separated rows and drops the last line break", () => {
+    expect(parseClipboard("1\t2\r\n3\t4\r\n")).toEqual([["1", "2"], ["3", "4"]]);
+  });
+
+  it("keeps empty cells and a single value", () => {
+    expect(parseClipboard("a\t\tc")).toEqual([["a", "", "c"]]);
+    expect(parseClipboard("250,000")).toEqual([["250,000"]]);
+  });
+
+  it("reads quoted cells with tabs, new lines and quotes", () => {
+    expect(parseClipboard('"x\ty"\t"say ""hi"""\n"two\nlines"\tz')).toEqual([
+      ["x\ty", 'say "hi"'], ["two\nlines", "z"],
+    ]);
   });
 });

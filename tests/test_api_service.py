@@ -264,6 +264,32 @@ class TestEditing(ApiTestCase):
         self.api.undo()
         self.assertEqual(self.api.snapshot()["data"]["keys"], before)
 
+    def test_paste_is_one_undo_step(self):
+        result = self.api.set_cells("claims", [
+            {"key": "CLM001|12", "field": "cumulative_paid", "value": 55_000},
+            {"key": "CLM001|24", "field": "cumulative_paid", "value": 95_000},
+            {"key": "CLM002|12", "field": "status", "value": "Closed"},
+        ])
+        self.assertEqual(result["changed"], 3)
+        self.assertEqual(result["state"]["project"]["undo_label"], "paste of 3 cells")
+        self.assertEqual(result["state"]["project"]["edits"], 3)
+        undone = self.api.undo()
+        self.assertEqual(undone["done"], "Undone: paste of 3 cells")
+        self.assertEqual(undone["state"]["project"]["edits"], 0)
+
+    def test_paste_refuses_locked_columns_and_bad_values(self):
+        with self.assertRaises(ApiError) as caught:
+            self.api.set_cells("claims", [{"key": "CLM001|12", "field": "claim_id", "value": "X"}])
+        self.assertIn("Claim", caught.exception.message)
+        with self.assertRaises(ApiError):
+            self.api.set_cells("claims", [
+                {"key": "CLM001|12", "field": "cumulative_paid", "value": 1},
+                {"key": "CLM001|24", "field": "cumulative_paid", "value": "lots"},
+            ])
+        self.assertEqual(self.api.snapshot()["project"]["edits"], 0)
+        with self.assertRaises(ApiError):
+            self.api.set_cells("claims", [])
+
     def test_exposure_edit(self):
         result = self.api.set_cell("exposures", "EXP2023", "exposure_value", 2_400_000)
         self.assertTrue(result["changed"])
