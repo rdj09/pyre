@@ -336,6 +336,94 @@ class ChartsHandler(BaseHandler):
         self.run(lambda: self.api.charts(page))
 
 
+class VersionsHandler(BaseHandler):
+    """``GET /api/versions`` (the list), ``GET /api/versions/<id>`` (its edits);
+    ``POST /api/versions/save`` ``{"label", "final"?}``, ``/restore`` ``{"id"}``,
+    ``/copy`` ``{"id", "label"?}``, ``/final`` ``{"id", "final"}``."""
+
+    def get(self, version_id: str = "") -> None:
+        if version_id:
+            self.run(lambda: self.api.version_detail(version_id))
+        else:
+            self.run(self.api.versions)
+
+    def post(self, action: str) -> None:
+        body = self.body()
+        actions: dict[str, Callable[[], Any]] = {
+            "save": lambda: self.api.save_version(str(body.get("label") or ""),
+                                                  bool(body.get("final"))),
+            "restore": lambda: self.api.restore_version(body.get("id")),
+            "copy": lambda: self.api.copy_version(body.get("id"), str(body.get("label") or "")),
+            "final": lambda: self.api.mark_final(body.get("id"), bool(body.get("final"))),
+        }
+        if action not in actions:
+            raise web.HTTPError(404)
+        self.run(actions[action])
+
+
+class CompareHandler(BaseHandler):
+    """``GET /api/compare?a=original&b=current`` (or version ids)."""
+
+    def get(self) -> None:
+        a, b = self.get_argument("a", "original"), self.get_argument("b", "current")
+        self.run(lambda: self.api.compare(a, b))
+
+
+class ReportHandler(BaseHandler):
+    """``GET /api/report`` (file names, whether provisional), ``/api/report/view`` (the
+    HTML, shown in the app) and ``/api/report/download?format=html|xlsx``."""
+
+    def get(self, action: str = "") -> None:
+        from app.report import excel_bytes, render_html
+
+        if action == "":
+            self.run(self.api.report_info)
+            return
+        if action not in ("view", "download"):
+            raise web.HTTPError(404)
+        fmt = self.get_argument("format", "html")
+        if fmt not in ("html", "xlsx") or (action == "view" and fmt != "html"):
+            raise web.HTTPError(400, "format must be html or xlsx")
+        try:
+            report, name = self.api.report(self.get_argument("provisional", "0") == "1")
+            body = (render_html(report).encode("utf-8") if fmt == "html"
+                    else excel_bytes(report).getvalue())
+        except ApiError as exc:
+            self.reply(exc.to_dict(), exc.status)
+            return
+        except Exception:
+            log.exception("report failed")
+            self.reply({"error": "The report could not be built. The details are in the log."},
+                       500)
+            return
+        if fmt == "html":
+            self.set_header("Content-Type", "text/html; charset=utf-8")
+            # The report is data: nothing in it may run or reach out.
+            self.set_header("Content-Security-Policy",
+                            "default-src 'none'; style-src 'unsafe-inline'; font-src data:; "
+                            "img-src data:")
+        else:
+            self.set_header("Content-Type", "application/vnd.openxmlformats-officedocument."
+                                            "spreadsheetml.sheet")
+        if action == "download":
+            self.set_header("Content-Disposition", f'attachment; filename="{name}.{fmt}"')
+        self.finish(body)
+
+
+class NotesHandler(BaseHandler):
+    """``GET /api/notes`` (every section); ``POST /api/notes`` ``{"section", "markdown"}``."""
+
+    def get(self) -> None:
+        self.run(self.api.notes)
+
+    def post(self) -> None:
+        body = self.body()
+        if not isinstance(body.get("section"), str) or not isinstance(body.get("markdown"), str):
+            self.reply({"error": "section and markdown are required"}, 400)
+            return
+        self.run(lambda: self.api.save_note(body["section"], body["markdown"]))
+
+
 class ChangesHandler(BaseHandler):
     def get(self) -> None:
         try:
@@ -398,6 +486,13 @@ def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
         (r"/api/models/([a-z_]+)/?", ModelHandler, kw),
         (r"/api/models/([a-z_]+)/(settings|reset|year)", ModelHandler, kw),
         (r"/api/charts/([a-z_]+)", ChartsHandler, kw),
+        (r"/api/versions/?", VersionsHandler, kw),
+        (r"/api/versions/([0-9]+)", VersionsHandler, kw),
+        (r"/api/versions/(save|restore|copy|final)", VersionsHandler, kw),
+        (r"/api/compare", CompareHandler, kw),
+        (r"/api/notes", NotesHandler, kw),
+        (r"/api/report/?", ReportHandler, kw),
+        (r"/api/report/(view|download)", ReportHandler, kw),
         (r"/", FrontEndHandler, kw),
         (r"/(ui/.+|favicon\.svg)", FrontEndHandler, kw),
         (rf"/({'|'.join(APP_ROUTES)})/?", _AppRouteHandler, kw),

@@ -3,7 +3,7 @@
 // the burn cost's per-year table, the charts and the output tables. While a model
 // updates, the last results stay on screen, dimmed, with the progress.
 
-import { AlertTriangle, Info, RotateCcw } from "lucide-react";
+import { AlertTriangle, Info, NotebookPen, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ChartGrid, DataTable, formatValue } from "../components/Chart";
 import { Field } from "../components/Field";
@@ -63,6 +63,9 @@ export function ModelScreen({ model }: { route: Route; model: string }) {
             </span>
           )}
           {failedRun && <span className="calc-pill calc-pill--failed" role="status"><span className="calc-pill__dot" />Did not run</span>}
+          <button className="button button--small" onClick={() => { store.setInspectorTab("notes"); store.setInspectorOpen(true); }}>
+            <NotebookPen size={14} aria-hidden="true" /> Notes
+          </button>
         </div>
       </div>
 

@@ -328,7 +328,10 @@ class TestDescribeChange(unittest.TestCase):
 
         layer = Event(seq=1, kind="set", entity="layers", record_key="2",
                       field="occurrence_limit", new_value=500000.0)
-        self.assertEqual(describe_change(layer), "layer 2 Limit to 500,000")
+        self.assertEqual(describe_change(layer), "layer 2 limit to 500,000")
+        line = Event(seq=3, kind="set", entity="layers", record_key="2", field="signed_line",
+                     new_value=0.25)
+        self.assertEqual(describe_change(line), "layer 2 signed line to 25%")
         setting = Event(seq=2, kind="setting", entity="settings", record_key="burn_cost",
                         field="tail_factor", new_value=1.05)
         self.assertEqual(describe_change(setting), "Burn cost tail factor to 1.05")

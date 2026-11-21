@@ -390,3 +390,78 @@ export const models = {
   setYear: (year: number, column: string, value: unknown) =>
     request<Saved>("POST", "/api/models/burn_cost/year", { year, column, value }),
 };
+
+// -- versions, compare, report, notes ------------------------------------------------------
+
+export interface VersionRow {
+  id: number;
+  label: string;
+  final: boolean;
+  parent: { id: number; label: string } | null;
+  created_at: string;
+  created_by: string;
+  edits: number;
+  settings: number;
+  models: string[];
+  pending: string[];
+  notes: boolean;
+  folder: string | null;
+  current: boolean;
+  headline: HeadlineFigure[];
+}
+
+export interface VersionList {
+  versions: VersionRow[];
+  saving: { id: number; text: string; done: boolean; ok: boolean }[];
+  ready: boolean;
+  folder: string;
+  working: { edits: number; from: number | null };
+}
+
+export interface VersionChange {
+  entity: string; record: string; field: string; before: string; after: string; by: string; at: string;
+}
+
+export interface Comparison {
+  a: { key: string; label: string; updating: string[] };
+  b: { key: string; label: string; updating: string[] };
+  options: { value: string; label: string }[];
+  figures: { key: string; model: string; label: string; unit: string; a: number | null; b: number | null;
+    change: number | null; change_pct: number | null }[];
+  inputs: { label: string; unit: string; a: number; b: number }[];
+  layers: { layer: string; field: string; a: string; b: string }[];
+  contract: { field: string; a: string; b: string }[];
+  layers_added: string[];
+  layers_removed: string[];
+  results: { layer: string; year: number; a: number | null; b: number | null; lr_a: number | null; lr_b: number | null }[];
+  notes: string[];
+}
+
+export interface NoteSection {
+  key: string;
+  title: string;
+  placeholder: string;
+  markdown: string;
+  html: string;
+  edited_at: string | null;
+  edited_by: string | null;
+}
+
+export const versions = {
+  list: () => request<VersionList>("GET", "/api/versions"),
+  detail: (id: number) => request<{ id: number; changes: VersionChange[] }>("GET", `/api/versions/${id}`),
+  save: (label: string, final: boolean) =>
+    request<{ id: number; text: string; state: Snapshot }>("POST", "/api/versions/save", { label, final }),
+  restore: (id: number) => request<{ problems: string[]; state: Snapshot }>("POST", "/api/versions/restore", { id }),
+  copy: (id: number, label = "") => request<{ id: number; state: Snapshot }>("POST", "/api/versions/copy", { id, label }),
+  final: (id: number, final: boolean) => request<{ state: Snapshot }>("POST", "/api/versions/final", { id, final }),
+  compare: (a: string, b: string) =>
+    request<Comparison>("GET", `/api/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
+  report: () => request<{ provisional: boolean; html: string; xlsx: string; updating: string[] }>("GET", "/api/report"),
+};
+
+export const notes = {
+  all: () => request<{ sections: NoteSection[] }>("GET", "/api/notes"),
+  save: (section: string, markdown: string) =>
+    request<{ note: NoteSection }>("POST", "/api/notes", { section, markdown }),
+};

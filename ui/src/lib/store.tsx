@@ -51,6 +51,9 @@ interface StoreValue {
   select: (cell: CellRef | null) => void;
   inspectorOpen: boolean;
   setInspectorOpen: (open: boolean) => void;
+  /** The inspector's tab: the user's notes, or the history of the selected value. */
+  inspectorTab: "notes" | "history";
+  setInspectorTab: (tab: "notes" | "history") => void;
   paletteOpen: boolean;
   setPaletteOpen: (open: boolean) => void;
   shortcutsOpen: boolean;
@@ -86,7 +89,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [connection, setConnection] = useState<Connection>("connecting");
   const [prefs, setPrefs] = useState<Preferences>(loadPrefs);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [selected, select] = useState<CellRef | null>(null);
+  const [selected, setSelected] = useState<CellRef | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"notes" | "history">("notes");
+  const select = useCallback((cell: CellRef | null) => {
+    setSelected(cell);
+    if (cell) setInspectorTab("history");
+  }, []);
   const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth >= 1680);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -193,10 +201,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<StoreValue>(() => ({
     snapshot, connection, prefs, setPref, accept, toasts, toast, dismiss, run, undo, redo,
-    recalculate, selected, select, inspectorOpen, setInspectorOpen, paletteOpen,
-    setPaletteOpen, shortcutsOpen, setShortcutsOpen,
+    recalculate, selected, select, inspectorOpen, setInspectorOpen, inspectorTab,
+    setInspectorTab, paletteOpen, setPaletteOpen, shortcutsOpen, setShortcutsOpen,
   }), [snapshot, connection, prefs, setPref, accept, toasts, toast, dismiss, run, undo, redo,
-    recalculate, selected, inspectorOpen, paletteOpen, shortcutsOpen]);
+    recalculate, selected, select, inspectorOpen, inspectorTab, paletteOpen, shortcutsOpen]);
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

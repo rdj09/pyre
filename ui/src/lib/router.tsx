@@ -42,7 +42,8 @@ function routeOf(pathname: string): Route | null {
 
 interface RouterValue {
   route: Route | null;
-  navigate: (route: Route, replace?: boolean) => void;
+  /** ``search``: e.g. ``?a=1&b=current`` for Compare. */
+  navigate: (route: Route, replace?: boolean, search?: string) => void;
 }
 
 const RouterContext = createContext<RouterValue>({ route: null, navigate: () => {} });
@@ -56,11 +57,14 @@ export function RouterProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const navigate = useCallback((next: Route, replace = false) => {
-    const url = `/${next}`;
+  const navigate = useCallback((next: Route, replace = false, search = "") => {
+    const url = `/${next}${search}`;
     if (replace) window.history.replaceState(null, "", url);
-    else if (window.location.pathname !== url) window.history.pushState(null, "", url);
+    else if (window.location.pathname + window.location.search !== url) {
+      window.history.pushState(null, "", url);
+    }
     setRoute(next);
+    window.dispatchEvent(new Event("freyja:navigate"));
   }, []);
 
   return <RouterContext.Provider value={{ route, navigate }}>{children}</RouterContext.Provider>;

@@ -24,6 +24,7 @@ import pandas as pd
 
 from app.api import editors
 from app.api import models as model_pages
+from app.api import versions as version_pages
 from app.audit import (
     ADDED_FIELD,
     CLAIMS_EDITABLE,
@@ -296,9 +297,14 @@ def describe_change(e: Any) -> str:
         claim, month = e.record_key.rsplit("|", 1)
         where = claim if e.field not in CLAIMS_ROW_LEVEL else f"{claim} at {month} months"
         return f"{where} {_label(e.field or '')} to {display_value(e.new_value)}"
-    if e.kind == "set" and e.entity in ("exposures", "layers"):
-        who = e.record_key if e.entity == "exposures" else f"layer {e.record_key}"
-        return f"{who} {_label(e.field or '')} to {display_value(e.new_value)}"
+    if e.kind == "set" and e.entity == "exposures":
+        return f"{e.record_key} {_label(e.field or '')} to {display_value(e.new_value)}"
+    if e.kind == "set" and e.entity in ("layers", "contract"):
+        who = f"layer {e.record_key}" if e.entity == "layers" else "contract"
+        field = e.field or ""
+        shown = editors.display_field(field, e.new_value)
+        return (f"{who} {_field_label(e.entity, field).lower()} to "
+                f"{shown or display_value(e.new_value)}")
     if e.kind == "setting":
         model, key = e.record_key or "", e.field or ""
         title = MODEL_TITLES.get(model, model)
@@ -309,6 +315,9 @@ def describe_change(e: Any) -> str:
         return f"{title} {label.lower()} to {shown or display_value(e.new_value)}"
     if e.kind == "load_dataset":
         return f"load {e.entity}"
+    if e.kind == "restore_version" and e.version_id is not None:
+        name = e.new_value.get("label") if isinstance(e.new_value, dict) else None
+        return f"restore of version #{e.version_id}" + (f", {name}" if name else "")
     return ev.describe(e)
 
 
@@ -701,6 +710,149 @@ class WorkbenchApi:
             raise ApiError("Name the year.") from exc
         change = self._editor(lambda: model_pages.year_change(self.state, y, column, value))
         return self._settings_change("burn_cost", change)
+
+    # -- notes ------------------------------------------------------------------------------
+
+    def notes(self) -> dict[str, Any]:
+        """Every note section: its text, the text rendered, who wrote it last."""
+        self._session()
+        from app.notes import NOTE_SECTIONS
+
+        out = []
+        for key, section in NOTE_SECTIONS.items():
+            text = self.state.notes.get(key, "")
+            record = self.state.notes_baseline.get(key)
+            out.append({"key": key, "title": section.title, "placeholder": section.placeholder,
+                        "markdown": text, "html": render_note(text),
+                        "edited_at": record.edited_at if record and text else None,
+                        "edited_by": record.edited_by if record and text else None})
+        return {"sections": out}
+
+    def save_note(self, section: str, markdown: str) -> dict[str, Any]:
+        from app.notes import NOTE_SECTIONS
+
+        self._session()
+        if section not in NOTE_SECTIONS:
+            raise ApiError(f"There is no note section {section!r}.", status=404)
+        if not isinstance(markdown, str):
+            raise ApiError("A note is text.")
+        if len(markdown) > 100_000:
+            raise ApiError("A note can hold at most 100,000 characters.")
+        self.state.set_note(section, markdown)
+        note = next(n for n in self.notes()["sections"] if n["key"] == section)
+        return {"note": note}
+
+    # -- versions, compare, report -------------------------------------------------------
+
+    def versions(self) -> dict[str, Any]:
+        self._session()
+        return version_pages.versions_view(self.state)
+
+    def _version_id(self, version_id: Any) -> int:
+        session = self._session()
+        try:
+            vid = int(version_id)
+            session.store.version(vid)
+        except (TypeError, ValueError, ProjectError) as exc:
+            raise ApiError("There is no such version.", status=404) from exc
+        return vid
+
+    def version_detail(self, version_id: Any) -> dict[str, Any]:
+        vid = self._version_id(version_id)
+        return {"id": vid, "changes": version_pages.version_changes(self.state, vid)}
+
+    def save_version(self, label: str, final: bool = False) -> dict[str, Any]:
+        """Save the working copy as a version, at once; a model still simulating is
+        filled in when its simulation finishes."""
+        from app.persistence import save_project_version
+
+        session = self._session()
+        if not self.state.is_ready_to_price():
+            raise ApiError("Load claims and exposures and set up a contract with a layer "
+                           "before saving a version.", status=409)
+        name = (label or "").strip()
+        if not name:
+            raise ApiError("Give the version a name.")
+        try:
+            vid = save_project_version(self.state, name, is_final=bool(final))
+        except _REJECTED as exc:
+            raise ApiError(f"The version was not saved: {exc}") from exc
+        save = self.state.version_saves[vid]
+        text = f"Saved version #{vid}, {name}."
+        if session.last_export_error:
+            text += f" Its folder could not be written ({session.last_export_error})."
+        elif not save.done:
+            text += " Its simulation results follow when the simulation finishes."
+        self.bump()
+        return {"id": vid, "text": text, "state": self.snapshot()}
+
+    def restore_version(self, version_id: Any) -> dict[str, Any]:
+        """Make a version the working copy again (undoable; nothing is deleted)."""
+        from app.persistence import load_project_version
+
+        vid = self._version_id(version_id)
+        try:
+            problems = load_project_version(self.state, vid)
+        except _REJECTED as exc:
+            raise ApiError(f"Version #{vid} could not be restored: {exc}") from exc
+        self.bump()
+        return {"problems": problems, "state": self.snapshot()}
+
+    def copy_version(self, version_id: Any, label: str = "") -> dict[str, Any]:
+        vid = self._version_id(version_id)
+        session = self._session()
+        name = (label or "").strip() or f"Copy of #{vid}"
+        new_id = session.copy_version(vid, name)
+        self.bump()
+        return {"id": new_id, "state": self.snapshot()}
+
+    def mark_final(self, version_id: Any, final: bool) -> dict[str, Any]:
+        from app.project.bundle import write_version_export
+
+        vid = self._version_id(version_id)
+        session = self._session()
+        session.store.set_final(vid, bool(final))
+        try:
+            write_version_export(session.store, vid)  # the folder's manifest carries it
+        except OSError:
+            log.warning("could not rewrite the folder of version %s", vid, exc_info=True)
+        self.bump()
+        return {"state": self.snapshot()}
+
+    def compare(self, a: str, b: str) -> dict[str, Any]:
+        self._session()
+        try:
+            view = version_pages.compare_view(self.state, a, b)
+        except (KeyError, ProjectError) as exc:
+            raise ApiError("Choose two things to compare from the lists.", status=404) from exc
+        view["options"] = version_pages.compare_options(self.state)
+        return view
+
+    def report(self, provisional: bool = False) -> tuple[Any, str]:
+        """``(ReportData, base file name)`` of the working copy; never waits. Without
+        ``provisional`` and while a simulation runs: what is simulated so far, marked."""
+        from app.report import ReportNotReady, ReportPending, report_filename, report_now
+
+        self._session()
+        try:
+            try:
+                report = report_now(self.state, provisional=provisional)
+            except ReportPending:
+                report = report_now(self.state, provisional=True)
+        except ReportPending as exc:
+            raise ApiError("No simulated years to report yet; try again in a moment.",
+                           status=409, progress=str(exc)) from exc
+        except ReportNotReady as exc:
+            raise ApiError(f"Nothing to report yet: {exc}.", status=409) from exc
+        name = report_filename(self.state, "html", provisional=report.provisional is not None)
+        return report, name.removesuffix(".html")
+
+    def report_info(self) -> dict[str, Any]:
+        report, name = self.report()
+        return {"provisional": report.provisional is not None,
+                "html": f"{name}.html", "xlsx": f"{name}.xlsx",
+                "updating": [model_pages.PAGE_TITLES[k] for k in MODEL_KEYS
+                             if self.state.calc.status(k).updating]}
 
     def _stack_label(self, which: str) -> Optional[str]:
         session = self.state.project
@@ -1100,6 +1252,32 @@ class WorkbenchApi:
             original = current = None
         return {"entity": entity, "key": key, "field": field, "history": rows,
                 "original": _json(original), "current": _json(current)}
+
+
+_SAFE_HREF = re.compile(r"^(https?:|mailto:|#)", re.IGNORECASE)
+
+
+def render_note(text: str) -> str:
+    """A note's Markdown as HTML that is safe to show: raw HTML in the note is escaped
+    (``app.notes.safe_markdown``), links keep only web and mail addresses, and images
+    become their description (the app works offline and loads nothing)."""
+    import markdown as md
+
+    from app.notes import safe_markdown
+
+    if not text.strip():
+        return ""
+    rendered = md.markdown(safe_markdown(text), extensions=["tables", "sane_lists"],
+                           output_format="html")
+    rendered = re.sub(r'<a href="([^"]*)"', _link, rendered)
+    return re.sub(r'<img[^>]*alt="([^"]*)"[^>]*/?>', r"\1", rendered)
+
+
+def _link(match: "re.Match[str]") -> str:
+    href = match.group(1)
+    if _SAFE_HREF.match(href):
+        return f'<a href="{href}" target="_blank" rel="noopener noreferrer"'
+    return "<a"
 
 
 def _pyre_version() -> str:

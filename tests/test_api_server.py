@@ -164,7 +164,7 @@ class TestFrontEnd(ApiServerTestCase):
             self.assertEqual(response.code, 503)
             self.assertIn(b"/classic", response.body)
             return
-        for path in ("/", "/claims", "/overview/"):
+        for path in ("/", "/claims", "/overview/", *(f"/{r}" for r in server.APP_ROUTES)):
             response = self.fetch(path)
             self.assertEqual(response.code, 200, path)
             self.assertIn(b"<div id=\"root\">", response.body)
@@ -172,3 +172,81 @@ class TestFrontEnd(ApiServerTestCase):
     def test_missing_asset_is_404_and_no_escape(self):
         self.assertEqual(self.fetch("/ui/missing-file.js").code, 404)
         self.assertEqual(self.fetch("/ui/../../service.py").code, 404)
+
+
+class TestScreens(ApiServerTestCase):
+    """The contract editor, model screens, versions, compare, report and notes over HTTP."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.post("/api/projects/demo")
+        self.api.state.calc.settle(180)
+
+    def test_every_screen_route_is_served(self):
+        router = (Path(server.__file__).parents[2] / "ui" / "src" / "lib" / "router.tsx")
+        text = router.read_text(encoding="utf-8")
+        for route in server.APP_ROUTES:
+            self.assertIn(f'"{route}"', text, route)
+
+    def test_contract_and_layers(self):
+        detail = self.json(self.fetch("/api/contract"))
+        self.assertEqual(detail["layers"][0]["id"], 1)
+        edit = self.post("/api/layers/set", {"id": 1, "field": "occurrence_limit",
+                                             "value": "250k"})
+        self.assertEqual(edit.code, 200)
+        self.assertEqual(self.json(edit)["state"]["layers"][0]["shorthand"], "250k xs 100k")
+        bad = self.post("/api/layers/set", {"id": 1, "field": "written_line", "value": 2})
+        self.assertEqual(bad.code, 400)
+        self.assertIn("100%", self.json(bad)["error"])
+        self.assertEqual(self.post("/api/contract", {"field": "cedent_name",
+                                                     "value": "Acme"}).code, 200)
+        added = self.post("/api/layers/add", {"values": {}})
+        self.assertEqual(self.json(added)["id"], 2)
+        self.assertEqual(self.post("/api/layers/remove", {"id": 2}).code, 200)
+        self.assertEqual(self.post("/api/layers/explode", {}).code, 404)
+
+    def test_models(self):
+        page = self.json(self.fetch("/api/models/burn_cost"))
+        self.assertEqual(page["title"], "Burn cost")
+        self.assertEqual(self.post("/api/models/burn_cost/settings",
+                                   {"key": "tail_factor", "value": "1.1"}).code, 200)
+        self.assertEqual(self.post("/api/models/burn_cost/year",
+                                   {"year": 2023, "column": "weight", "value": 2}).code, 200)
+        self.assertEqual(self.post("/api/models/burn_cost/reset", {}).code, 200)
+        self.assertEqual(self.post("/api/models/aggregate/year", {"year": 1, "column": "x",
+                                                                  "value": 1}).code, 404)
+        self.assertEqual(self.fetch("/api/models/nothing").code, 404)
+        charts = self.json(self.fetch("/api/charts/claims"))["charts"]
+        self.assertEqual(charts[0]["kind"], "heatmap")
+
+    def test_versions_and_compare(self):
+        saved = self.post("/api/versions/save", {"label": "Base"})
+        self.assertEqual(self.json(saved)["id"], 1)
+        listed = self.json(self.fetch("/api/versions"))
+        self.assertEqual(listed["versions"][0]["label"], "Base")
+        self.assertEqual(self.fetch("/api/versions/1").code, 200)
+        self.assertEqual(self.post("/api/versions/final", {"id": 1, "final": True}).code, 200)
+        self.assertEqual(self.post("/api/versions/restore", {"id": 1}).code, 200)
+        self.assertEqual(self.post("/api/versions/copy", {"id": 1}).code, 200)
+        self.assertEqual(self.post("/api/versions/remove", {"id": 1}).code, 404)
+        compare = self.json(self.fetch("/api/compare?a=1&b=current"))
+        self.assertEqual(compare["a"]["label"], "#1 Base")
+
+    def test_report(self):
+        info = self.json(self.fetch("/api/report"))
+        view = self.fetch("/api/report/view")
+        self.assertEqual(view.code, 200)
+        self.assertIn("default-src 'none'", view.headers["Content-Security-Policy"])
+        self.assertNotIn("Content-Disposition", view.headers)
+        html = self.fetch("/api/report/download?format=html")
+        self.assertEqual(html.headers["Content-Disposition"],
+                         f'attachment; filename="{info["html"]}"')
+        xlsx = self.fetch("/api/report/download?format=xlsx")
+        self.assertEqual(xlsx.body[:2], b"PK")  # a zip: the workbook
+        self.assertEqual(self.fetch("/api/report/download?format=pdf").code, 400)
+
+    def test_notes(self):
+        saved = self.post("/api/notes", {"section": "aggregate", "markdown": "*Seed fixed*"})
+        self.assertEqual(saved.code, 200)
+        self.assertIn("<em>Seed fixed</em>", self.json(saved)["note"]["html"])
+        self.assertEqual(self.post("/api/notes", {"section": "aggregate"}).code, 400)
