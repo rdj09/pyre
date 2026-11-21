@@ -304,6 +304,21 @@ div .tabulator .tabulator-header .tabulator-col,
   height: 14px;
   width: auto;
 }
+/* "New workbench" link in the classic workbench's header (served at /classic beside the
+   new front end). The header is the flat Navy bar in both modes. */
+.freyja-new-ui {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 0.8rem;
+  border: 1px solid var(--freyja-gold);
+  border-radius: var(--freyja-radius);
+  font: 600 0.8rem/1 var(--freyja-font);
+  color: #FAF9F9;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.freyja-new-ui:hover { background: rgba(250, 249, 249, 0.1); text-decoration: none; }
 .freyja-footer {
   margin-top: 2.5rem;
   padding-top: 0.75rem;

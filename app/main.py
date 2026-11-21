@@ -9,6 +9,7 @@ registers the running script under a module name derived from its filename
 breaking `from app.pages import ...` et al.
 """
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
@@ -28,6 +29,8 @@ from app.pages.project import build_project_bar, open_startup_project
 from app.pages.results import build_results_page
 from app.state import WorkbenchState
 from app.theme import branded_template, use_local_resources
+
+log = logging.getLogger(__name__)
 
 use_local_resources()  # every JS/CSS asset from this server, no CDN (works offline)
 pn.extension("tabulator")
@@ -232,6 +235,54 @@ def build_app(force_project: Optional[Path] = None) -> pn.template.BootstrapTemp
     if pn.state.curdoc is not None:  # closing the browser tab releases the project
         pn.state.on_session_destroyed(lambda _context: _end_session(state))
     return branded_template(build_workbench(state, startup_message=message))
+
+
+def session_safe_watchers(calc) -> None:
+    """Make ``calc``'s watchers run inside the Panel session that registered them.
+
+    The new front end (``app/api``) shares one ``WorkbenchState`` with the classic workbench
+    at ``/classic``: an edit or a simulation step arriving through the API notifies the
+    calculation's watchers outside any Bokeh session, so each watcher a classic page
+    registers is re-routed to its own document (``add_next_tick_callback``). Idempotent.
+    """
+    if getattr(calc, "_session_safe", False):
+        return
+    register = calc.watch
+
+    def watch(name, fn):
+        doc = pn.state.curdoc
+        if doc is None:
+            return register(name, fn)
+
+        def in_session(changed):
+            if pn.state.curdoc is doc:
+                fn(changed)
+                return
+            try:
+                doc.add_next_tick_callback(lambda: fn(changed))
+            except Exception:  # the session has gone: nothing to update
+                log.debug("dropped a calculation update for a closed session")
+
+        return register(name, in_session)
+
+    calc.watch = watch
+    calc._session_safe = True
+
+
+NEW_UI_LINK = '<a class="freyja-new-ui" href="/" title="Back to the new workbench">New workbench</a>'
+
+
+def build_classic_app(state: WorkbenchState) -> pn.template.BootstrapTemplate:
+    """The classic workbench over ``state``, shared with the new front end (``/classic``).
+
+    Unlike ``build_app`` it neither opens the startup project (the API did) nor closes the
+    project when its browser session ends (the new front end still has it open), and its
+    header links back to the new workbench.
+    """
+    session_safe_watchers(state.calc)
+    template = branded_template(build_workbench(state))
+    template.header.insert(0, pn.pane.HTML(NEW_UI_LINK, margin=(0, 12, 0, 0)))
+    return template
 
 
 def _end_session(state: WorkbenchState) -> None:

@@ -1,0 +1,138 @@
+// Claims and exposures: the editable grid with its toolbar. Edits go straight to the
+// project; the pricing summary above updates as soon as the calculation does.
+
+import { RotateCcw, Search } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DataGrid, type CellTarget, type DataGridHandle } from "../components/DataGrid";
+import { api, ApiError, type Grid } from "../lib/api";
+import { useStore } from "../lib/store";
+
+interface Props {
+  entity: "claims" | "exposures";
+  focusKey?: string | null;
+  onFocused?: () => void;
+}
+
+export function DataScreen({ entity, focusKey, onFocused }: Props) {
+  const store = useStore();
+  const { snapshot, prefs } = store;
+  const [view, setView] = useState<"by_claim" | "by_row">("by_claim");
+  const [grid, setGrid] = useState<Grid | null>(null);
+  const [filter, setFilter] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const gridRef = useRef<DataGridHandle>(null);
+  const rev = snapshot?.rev ?? 0;
+  const title = entity === "claims" ? "Claims" : "Exposures";
+
+  useEffect(() => {
+    let live = true;
+    api.grid(entity, entity === "claims" ? view : "by_row")
+      .then((g) => { if (live) { setGrid(g); setLoadError(null); } })
+      .catch((e) => live && setLoadError(e instanceof ApiError ? e.message : String(e)));
+    return () => { live = false; };
+  }, [entity, view, rev]);
+
+  useEffect(() => {
+    store.select(null);
+    return () => store.select(null);
+  }, [entity]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (focusKey && grid) {
+      setFilter("");
+      window.setTimeout(() => { gridRef.current?.focusRow(focusKey); onFocused?.(); }, 0);
+    }
+  }, [focusKey, grid, onFocused]);
+
+  const onEdit = useCallback(async (key: string, field: string, value: unknown) => {
+    try {
+      const result = await api.setCell(entity, key, field, value);
+      store.accept(result.state);
+      return null;
+    } catch (e) {
+      return e instanceof ApiError ? e.message : String(e);
+    }
+  }, [entity, store]);
+
+  const toCell = useCallback((t: CellTarget | null) => t && ({ entity, ...t }), [entity]);
+
+  const onRevert = useCallback((t: CellTarget) => {
+    store.run(() => api.revertCell(entity, t.key, t.field)).then((r) => {
+      if (!r) return;
+      store.accept(r.state);
+      store.toast(`Reverted ${t.rowLabel} ${t.label} to its original value.`, "success",
+        { label: "Undo", run: store.undo });
+    });
+  }, [entity, store]);
+
+  const revertAll = () => {
+    store.run(() => api.revertAll(entity)).then((r) => {
+      if (!r) return;
+      store.accept(r.state);
+      if (r.changed) {
+        store.toast(`Reverted every ${entity === "claims" ? "claim" : "exposure"} edit.`,
+          "success", { label: "Undo", run: store.undo });
+      }
+    });
+  };
+
+  const edits = snapshot?.data.edits[entity] ?? 0;
+  const health = entity === "claims" ? snapshot?.data.claims : snapshot?.data.exposures;
+  const shown = grid?.rows.length ?? 0;
+
+  return (
+    <div className="page page--full">
+      <div className="page__header">
+        <div className="page__title-block">
+          <h1>{title}</h1>
+        </div>
+        <div className="page__actions">
+          {edits > 0 && (
+            <button className="button button--small" onClick={revertAll}>
+              <RotateCcw size={14} aria-hidden="true" /> Revert {edits === 1 ? "the edit" : `all ${edits} edits`}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid-toolbar">
+        {entity === "claims" && (
+          <div className="segmented" role="radiogroup" aria-label="Rows">
+            <button role="radio" aria-checked={view === "by_claim"}
+                    className={`segmented__option${view === "by_claim" ? " segmented__option--on" : ""}`}
+                    onClick={() => setView("by_claim")}>One row per claim</button>
+            <button role="radio" aria-checked={view === "by_row"}
+                    className={`segmented__option${view === "by_row" ? " segmented__option--on" : ""}`}
+                    onClick={() => setView("by_row")}>One row per development point</button>
+          </div>
+        )}
+        <label className="grid-search">
+          <Search size={16} className="grid-search__icon" aria-hidden="true" />
+          <span className="visually-hidden">Filter {entity}</span>
+          <input className="input grid-search__input" type="search" value={filter}
+                 placeholder={entity === "claims" ? "Filter by claim, status, date…" : "Filter exposures…"}
+                 onChange={(e) => setFilter(e.target.value)} />
+        </label>
+        <span className="grid-legend"><span className="grid-legend__swatch" aria-hidden="true" /> Edited value</span>
+      </div>
+
+      {loadError && <div className="callout callout--danger" role="alert">{loadError}</div>}
+      {grid && (
+        <DataGrid ref={gridRef} grid={grid} scale={prefs.scale} density={prefs.density}
+                  filter={filter} onEdit={onEdit} onRevert={onRevert}
+                  onSelect={(t) => store.select(toCell(t))}
+                  onShowHistory={(t) => { store.select(toCell(t)); store.setInspectorOpen(true); }}
+                  label={title} />
+      )}
+      <div className="grid__footer">
+        <span>
+          {health && entity === "claims" && "rows" in health
+            ? `${health.count.toLocaleString("en-GB")} claims, ${health.rows.toLocaleString("en-GB")} development points`
+            : health ? `${health.count.toLocaleString("en-GB")} exposures` : ""}
+          {filter && grid ? `, filtered` : ""}
+        </span>
+        <span>{shown ? "Double-click or press Enter to edit. Right-click for the history." : ""}</span>
+      </div>
+    </div>
+  );
+}

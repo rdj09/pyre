@@ -1,0 +1,237 @@
+// Types and calls for the local API (app/api/service.py, app/api/server.py).
+
+export type CalcState = "fresh" | "updating" | "failed" | "idle";
+
+export interface Figure {
+  key: string;
+  label: string;
+  unit: "amount" | "percent";
+  model: string;
+  value: number | null;
+  state: CalcState;
+  badge: string;
+}
+
+export interface LayerSummary {
+  id: number;
+  name: string;
+  shorthand: string;
+  figures: Figure[];
+}
+
+export interface Layer {
+  id: number;
+  name: string;
+  type: string;
+  type_label: string;
+  attachment: number;
+  limit: number;
+  aggregate_limit: number;
+  reinstatements: number;
+  shorthand: string;
+}
+
+export interface ProjectInfo {
+  name: string;
+  path: string;
+  edits: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  undo_label: string | null;
+  redo_label: string | null;
+  version: { id: number; label: string; final: boolean } | null;
+  versions: number;
+  lock_warning: string | null;
+}
+
+export interface ModelInfo {
+  title: string;
+  notes: string[];
+  state: CalcState;
+  badge: string;
+  progress: { done: number; total: number } | null;
+  message: string;
+}
+
+export interface Snapshot {
+  rev: number;
+  message: { kind: string; text: string; locked?: string } | null;
+  project: ProjectInfo | null;
+  contract: {
+    id: string;
+    description: string;
+    cedent: string;
+    inception: string | null;
+    expiration: string | null;
+    trigger: string;
+  } | null;
+  layers: Layer[];
+  summary: {
+    layers: LayerSummary[];
+    programme: { required_premium: number | null; state: CalcState; badge: string };
+  };
+  models: Record<string, ModelInfo>;
+  data: {
+    claims: {
+      count: number;
+      rows: number;
+      open: number;
+      years: number[];
+      incurred: number;
+      largest: number;
+    } | null;
+    exposures: { count: number; years: number[]; value: number } | null;
+    edits: Record<string, number>;
+  };
+  ready: boolean;
+  calc: {
+    busy: boolean;
+    updating: string[];
+    progress: { done: number; total: number } | null;
+    error: string | null;
+  };
+  currency: string;
+  version: string;
+}
+
+export type ColumnKind = "text" | "amount" | "int" | "date" | "bool" | "enum";
+
+export interface Column {
+  key: string;
+  label: string;
+  kind: ColumnKind;
+  editable: boolean;
+  level: "key" | "row" | "claim";
+  width: number;
+  options?: string[];
+}
+
+export interface EditMark {
+  original: unknown;
+  by: string;
+  at: string;
+  seq: number;
+}
+
+export interface GridRow {
+  key: string;
+  values: Record<string, unknown>;
+  edited: Record<string, EditMark>;
+  children?: GridRow[];
+  history_edited?: string[];
+}
+
+export interface Grid {
+  entity: "claims" | "exposures";
+  view: "by_claim" | "by_row";
+  columns: Column[];
+  rows: GridRow[];
+  rev: number;
+  editable: boolean;
+}
+
+export interface Change {
+  seq: number;
+  ts: string;
+  user: string;
+  kind: string;
+  entity: string;
+  record_key: string;
+  field: string;
+  original: string;
+  before: string;
+  after: string;
+  status: "active" | "undone" | "reverted" | "superseded" | string;
+  field_label: string;
+  record_label: string;
+}
+
+export interface CellHistory {
+  entity: string;
+  key: string;
+  field: string;
+  original: unknown;
+  current: unknown;
+  history: { seq: number; ts: string; user: string; kind: string; value: unknown }[];
+}
+
+export interface RecentProject {
+  path: string;
+  name: string;
+  folder: string;
+  modified: string | null;
+  open: boolean;
+}
+
+export class ApiError extends Error {
+  status: number;
+  detail: Record<string, unknown>;
+  constructor(message: string, status: number, detail: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function request<T>(method: "GET" | "POST", path: string, body?: unknown,
+                          signal?: AbortSignal): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      signal,
+      headers: method === "POST"
+        ? { "Content-Type": "application/json", "X-Freyja": "1" }
+        : undefined,
+      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+    });
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    throw new ApiError("Freyja is not responding. Check that the app is still running.", 0);
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const detail = (payload ?? {}) as Record<string, unknown>;
+    const message = typeof detail.error === "string"
+      ? detail.error
+      : `The request failed (${response.status}).`;
+    throw new ApiError(message, response.status, detail);
+  }
+  return payload as T;
+}
+
+export const api = {
+  state: (after?: number, signal?: AbortSignal) =>
+    request<Snapshot>("GET", after === undefined ? "/api/state" : `/api/state?after=${after}`,
+      undefined, signal),
+  recent: () => request<RecentProject[]>("GET", "/api/projects/recent"),
+  createProject: (name: string, folder?: string) =>
+    request<Snapshot>("POST", "/api/projects/create", { name, folder }),
+  openProject: (path: string, force = false) =>
+    request<Snapshot>("POST", "/api/projects/open", { path, force }),
+  openDemo: () => request<Snapshot>("POST", "/api/projects/demo"),
+  closeProject: () => request<Snapshot>("POST", "/api/projects/close"),
+  grid: (entity: string, view: string) =>
+    request<Grid>("GET", `/api/grid/${entity}?view=${view}`),
+  setCell: (entity: string, key: string, field: string, value: unknown) =>
+    request<{ changed: boolean; state: Snapshot }>("POST", "/api/cell",
+      { entity, key, field, value }),
+  revertCell: (entity: string, key: string, field: string) =>
+    request<{ changed: boolean; state: Snapshot }>("POST", "/api/cell/revert",
+      { entity, key, field }),
+  revertAll: (entity?: string) =>
+    request<{ changed: boolean; state: Snapshot }>("POST", "/api/revert-all", { entity }),
+  undo: () => request<{ done: string; state: Snapshot }>("POST", "/api/undo"),
+  redo: () => request<{ done: string; state: Snapshot }>("POST", "/api/redo"),
+  recalculate: () => request<Snapshot>("POST", "/api/recalculate"),
+  changes: (limit = 200) => request<Change[]>("GET", `/api/changes?limit=${limit}`),
+  cellHistory: (entity: string, key: string, field: string) =>
+    request<CellHistory>("GET",
+      `/api/cell/history?entity=${encodeURIComponent(entity)}&key=${encodeURIComponent(key)}` +
+      `&field=${encodeURIComponent(field)}`),
+};

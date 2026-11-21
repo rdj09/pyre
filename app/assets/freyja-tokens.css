@@ -67,6 +67,8 @@
   --fx-danger-tint: #F6ECEB;
   --fx-focus: #0A2E50;
   --fx-summary: #EFF6F9;
+  --fx-tower: #0A2E50;
+  --fx-tower-text: #FAF9F9;
   --fx-scrim: rgba(10, 46, 80, 0.32);
   --fx-shadow: 0 8px 24px rgba(10, 46, 80, 0.14), 0 1px 3px rgba(10, 46, 80, 0.10);
   --fx-series-1: #0A2E50;
@@ -106,6 +108,8 @@
   --fx-danger-tint: #263044;
   --fx-focus: #C9A076;
   --fx-summary: #1E3951;
+  --fx-tower: #3D5E75;
+  --fx-tower-text: #FAF9F9;
   --fx-scrim: rgba(5, 12, 20, 0.55);
   --fx-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
   --fx-series-1: #8EBED5;
@@ -146,6 +150,8 @@
     --fx-danger-tint: #263044;
     --fx-focus: #C9A076;
     --fx-summary: #1E3951;
+    --fx-tower: #3D5E75;
+    --fx-tower-text: #FAF9F9;
     --fx-scrim: rgba(5, 12, 20, 0.55);
     --fx-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
     --fx-series-1: #8EBED5;

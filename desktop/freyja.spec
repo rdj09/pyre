@@ -10,8 +10,9 @@ does all of it on Windows):
 What goes in besides the Python code PyInstaller finds by itself:
 
 * the workbench's own files, at the paths ``app/`` resolves from ``__file__``:
-  ``app/assets/`` (brand CSS/JS, self-hosted fonts, wordmark) and ``examples/panel_demo/``
-  ("Load demo data");
+  ``app/assets/`` (brand CSS/JS, self-hosted fonts, wordmark), ``app/static/`` (the new
+  front end, built from ``ui/`` and committed, so building the app needs no Node.js) and
+  ``examples/panel_demo/`` ("Load demo data", the demo project);
 * every JS/CSS/font file Bokeh and Panel serve -- the contrib hooks for bokeh and panel
   collect ``bokeh/server/static`` and ``panel/dist`` (Panel's bundled Bootstrap, Font
   Awesome, Tabulator, ...), which is what keeps the app offline (tests/test_offline.py);
@@ -48,6 +49,7 @@ def _metadata(*dists):
 
 datas = [
     (str(ROOT / "app" / "assets"), "app/assets"),
+    (str(ROOT / "app" / "static"), "app/static"),
     (str(ROOT / "examples" / "panel_demo"), "examples/panel_demo"),
 ]
 datas += collect_data_files("hvplot")

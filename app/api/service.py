@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -482,6 +483,7 @@ class WorkbenchApi:
             "ready": state.is_ready_to_price(),
             "calc": self._calc(),
             "currency": self._currency(),
+            "version": _pyre_version(),
         }
 
     def _project_info(self) -> Optional[dict[str, Any]]:
@@ -761,7 +763,27 @@ class WorkbenchApi:
         if frame is None or frame.empty:
             return []
         records = frame.sort_values("seq", ascending=False).head(limit).to_dict("records")
-        return [{k: _json(v) for k, v in r.items()} for r in records]
+        out = []
+        for record in records:
+            row = {k: _json(v) for k, v in record.items()}
+            field = str(row.get("field") or "")
+            row["field_label"] = _label(field) if field else ""
+            entity = str(row.get("entity") or "")
+            key = str(row.get("record_key") or "")
+            if entity == "claims" and "|" in key:
+                claim, month = key.rsplit("|", 1)
+                row["record_label"] = claim if field and field not in CLAIMS_ROW_LEVEL \
+                    else f"{claim} at {month} months"
+            elif entity == "layers" and key:
+                row["record_label"] = f"Layer {key}"
+            elif entity == "settings" and key:
+                row["record_label"] = MODEL_TITLES.get(key, key)
+            else:
+                row["record_label"] = key
+            if row.get("kind") == "load_dataset":
+                row["after"] = re.sub(r"^dataset #\d+:\s*", "", str(row.get("after") or ""))
+            out.append(row)
+        return out
 
     def cell_history(self, entity: str, key: str, field: str) -> dict[str, Any]:
         session = self._session()
@@ -776,6 +798,15 @@ class WorkbenchApi:
             original = current = None
         return {"entity": entity, "key": key, "field": field, "history": rows,
                 "original": _json(original), "current": _json(current)}
+
+
+def _pyre_version() -> str:
+    try:
+        from pyre import __about__
+
+        return str(__about__.__version__)
+    except Exception:  # pragma: no cover - a broken build still serves the UI
+        return ""
 
 
 def apply_json(fn: Callable[..., Any], body: Mapping[str, Any], names: Iterable[str]) -> Any:

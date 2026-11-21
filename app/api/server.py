@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from tornado import web
-from tornado.ioloop import IOLoop, PeriodicCallback
+from tornado.ioloop import PeriodicCallback
 
 from app.api.service import ApiError, WorkbenchApi
 
@@ -38,8 +38,10 @@ class Hub:
     """The API plus what the handlers share: change notification for long polls and the
     periodic tick that folds in simulation progress."""
 
-    def __init__(self, api: WorkbenchApi) -> None:
+    def __init__(self, api: WorkbenchApi,
+                 on_request: Optional[Callable[[], None]] = None) -> None:
         self.api = api
+        self.on_request = on_request  # the launcher counts the front end as open
         self._changed: Optional[asyncio.Event] = None
         self._tick: Optional[PeriodicCallback] = None
 
@@ -52,6 +54,13 @@ class Hub:
     def notify(self) -> None:
         event, self._changed = self.changed, asyncio.Event()
         event.set()
+
+    def seen(self) -> None:
+        """A request arrived (on the server's IOLoop): tick from now on, and tell the
+        launcher the front end is open."""
+        self.start()
+        if self.on_request is not None:
+            self.on_request()
 
     def start(self) -> None:
         """Start ticking (call on the server's IOLoop)."""
@@ -96,6 +105,7 @@ class BaseHandler(web.RequestHandler):
         host = (self.request.host_name or "").lower()
         if host not in LOCAL_HOSTS:
             raise web.HTTPError(403, "local requests only")
+        self.hub.seen()
         if self.request.method == "POST":
             if self.request.headers.get(CSRF_HEADER) != "1":
                 raise web.HTTPError(403, "missing header")
@@ -154,6 +164,7 @@ class StateHandler(BaseHandler):
                 raise web.HTTPError(400, "after must be a number") from exc
         if self.request.connection.stream.closed():  # the page went away
             return
+        self.hub.seen()
         self.run(self.api.snapshot)
 
 
@@ -295,8 +306,3 @@ def make_app(hub: Hub, **settings: Any) -> web.Application:
     return web.Application(routes(hub), **settings)
 
 
-def start_hub(api: WorkbenchApi, loop: Optional[IOLoop] = None) -> Hub:
-    """A ``Hub`` ticking on ``loop`` (default: the current one)."""
-    hub = Hub(api)
-    (loop or IOLoop.current()).add_callback(hub.start)
-    return hub

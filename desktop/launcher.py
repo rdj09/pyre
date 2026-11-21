@@ -8,7 +8,10 @@ Kept thin, and every step is a function that runs without a display:
 * ``prepare_project`` -- single instance per project (``project.lock``), a project another
   computer has open only with ``--force``, and make the project the one the workbench opens
   at start (the most recently used one);
-* ``start_server`` -- the Panel server on a background thread; returns once it answers;
+* ``start_server`` -- the server on a background thread; returns once it answers. By
+  default it serves the new front end at ``/`` with its local API (``app/api``) and the
+  classic Panel workbench at ``/classic``, all over one shared ``WorkbenchState``;
+  ``--classic`` (or an explicit Panel ``app``) serves the classic workbench alone at ``/``;
 * ``choose_backend`` / ``run_window`` -- a pywebview window when pywebview and a GUI
   toolkit are available, otherwise ``open_browser`` + ``wait_until_closed``.
 
@@ -64,6 +67,7 @@ class Options:
     browser: bool
     port: int
     force: bool = False
+    classic: bool = False
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> Options:
@@ -84,12 +88,17 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> Options:
     parser.add_argument(
         "--port", type=int, default=0, help=f"serve on this port of {HOST} (default: a free one)"
     )
+    parser.add_argument(
+        "--classic", action="store_true",
+        help="open the classic workbench only (the new one also links to it at /classic)",
+    )
     ns = parser.parse_args(argv)
     if not 0 <= ns.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     if ns.force and ns.project is None:
         parser.error("--force needs --project")
-    return Options(project=ns.project, browser=ns.browser, port=ns.port, force=ns.force)
+    return Options(project=ns.project, browser=ns.browser, port=ns.port, force=ns.force,
+                   classic=ns.classic)
 
 
 # -- process --------------------------------------------------------------------------------
@@ -209,18 +218,35 @@ def answers(url: str, timeout: float = 2.0) -> bool:
         return False
 
 
-class SessionTracker:
-    """Counts the open browser sessions; ``idle`` is set when the last one has closed."""
+UI_GRACE_SECONDS = 40.0  # the new front end long-polls every 25 s at most
 
-    def __init__(self) -> None:
+
+class SessionTracker:
+    """Counts the open browser sessions; ``idle`` is set when the last one has closed.
+
+    Panel sessions open and close explicitly. The new front end has no session: it is
+    open while it keeps asking the API (``touch``), and counts as closed once it has been
+    quiet for ``UI_GRACE_SECONDS``.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
         self._open = 0
+        self._ui_seen: Optional[float] = None
+        self._clock = clock
         self.idle = threading.Event()
 
     @property
     def open_sessions(self) -> int:
         with self._lock:
-            return self._open
+            ui = self._ui_seen is not None and self._clock() - self._ui_seen < UI_GRACE_SECONDS
+            return self._open + (1 if ui else 0)
+
+    def touch(self) -> None:
+        """The new front end asked the API something (it is open)."""
+        with self._lock:
+            self._ui_seen = self._clock()
+            self.idle.set()  # wait_until_closed re-checks open_sessions on every poll
 
     def opened(self) -> None:
         with self._lock:
@@ -255,11 +281,13 @@ class SessionTracker:
 class AppServer:
     """The workbench's Panel server on its own thread (``panel.io.threads.StoppableThread``)."""
 
-    def __init__(self, thread: Any, host: str, port: int, sessions: SessionTracker):
+    def __init__(self, thread: Any, host: str, port: int, sessions: SessionTracker,
+                 on_stop: Optional[Callable[[], None]] = None):
         self._thread = thread
         self.host = host
         self.port = port
         self.sessions = sessions
+        self._on_stop = on_stop
         self._stopped = False
 
     @property
@@ -291,7 +319,11 @@ class AppServer:
         try:
             self._thread.stop()
         finally:
-            shutdown_worker()
+            try:
+                if self._on_stop is not None:
+                    self._on_stop()  # the new front end's project: release project.lock
+            finally:
+                shutdown_worker()
 
 
 def shutdown_worker() -> None:
@@ -308,16 +340,23 @@ def start_server(
     host: str = HOST,
     ready_timeout: float = READY_TIMEOUT,
     force_project: Optional[Path] = None,
+    classic: bool = False,
 ) -> AppServer:
-    """Serve ``app`` (a Panel app function; default the workbench, ``app.main.build_app``)
-    on ``host:port`` (0: a free port) from a background thread, once it answers.
-    ``force_project``: the workbench opens that project even if another computer has it
-    open (``--force``)."""
+    """Serve the workbench on ``host:port`` (0: a free port) from a background thread, once
+    it answers. ``force_project``: open that project even if another computer has it open
+    (``--force``).
+
+    Default: the new front end at ``/`` and its API, the classic workbench at ``/classic``,
+    over one shared state. ``classic`` (or an explicit Panel ``app`` function, as the tests
+    pass) serves that Panel app alone at ``/``, as before the redesign."""
     import panel as pn
 
     from app.main import build_app  # also pins every JS/CSS resource to this server
     from app.theme import ASSETS_DIR
 
+    if app is None and not classic:
+        return _start_new_ui(port=port, host=host, ready_timeout=ready_timeout,
+                             force_project=force_project)
     if app is None:
         app = functools.partial(build_app, force_project=force_project)
     port = port or free_port(host)
@@ -335,6 +374,48 @@ def start_server(
         static_dirs={"assets": str(ASSETS_DIR)},
     )
     server = AppServer(thread, host, port, sessions)
+    try:
+        server.wait_ready(ready_timeout)
+    except BaseException:
+        server.stop()
+        raise
+    return server
+
+
+def _start_new_ui(
+    *, port: int, host: str, ready_timeout: float, force_project: Optional[Path]
+) -> AppServer:
+    """The new front end at ``/``, its API at ``/api`` and the classic workbench at
+    ``/classic``, all over one ``WorkbenchState`` (``app.api``)."""
+    import panel as pn
+
+    from app.api.server import Hub, routes
+    from app.api.service import WorkbenchApi
+    from app.calc.worker import shared_worker
+    from app.db import DB_PATH, init_db
+    from app.main import build_classic_app
+    from app.theme import ASSETS_DIR
+
+    init_db(DB_PATH)
+    api = WorkbenchApi()
+    api.state.calc.use_worker(shared_worker())  # simulate in the background
+    api.open_startup_project(force_path=force_project)
+    sessions = SessionTracker()
+    hub = Hub(api, on_request=sessions.touch)
+    port = port or free_port(host)
+    thread = pn.serve(
+        {"classic": sessions.wrap(functools.partial(build_classic_app, api.state))},
+        port=port,
+        address=host,
+        websocket_origin=[f"{host}:{port}", f"localhost:{port}"],
+        show=False,
+        threaded=True,
+        verbose=False,
+        liveness=True,
+        static_dirs={"assets": str(ASSETS_DIR)},
+        extra_patterns=routes(hub),
+    )
+    server = AppServer(thread, host, port, sessions, on_stop=api.close)
     try:
         server.wait_ready(ready_timeout)
     except BaseException:
@@ -445,7 +526,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         folder = None
         if options.project is not None:
             folder = prepare_project(options.project, force=options.force)
-        server = start_server(port=options.port, force_project=folder if options.force else None)
+        extra = {"classic": True} if options.classic else {}
+        server = start_server(port=options.port, force_project=folder if options.force else None,
+                              **extra)
     except LaunchError as exc:
         log.error("%s", exc)
         return 2
