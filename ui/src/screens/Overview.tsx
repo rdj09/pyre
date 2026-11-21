@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { LayerTower } from "../components/LayerTower";
 import { api, type Change } from "../lib/api";
 import { formatAmount, formatDate, formatTimestamp, yearsText } from "../lib/format";
-import { CLASSIC_URL, useRouter } from "../lib/router";
+import { useRouter } from "../lib/router";
 import { useStore } from "../lib/store";
 import { LEGAL_LINE } from "../lib/brand";
 
@@ -55,7 +55,7 @@ export function Overview() {
           )}
         </div>
         <div className="page__actions">
-          <a className="button button--small" href={CLASSIC_URL}>Edit contract and layers</a>
+          <button className="button button--small" onClick={() => navigate("contract")}>Edit contract and layers</button>
         </div>
       </div>
 
@@ -63,7 +63,7 @@ export function Overview() {
         <div className="callout callout--warning" style={{ marginBottom: 20 }}>
           <div className="callout__body">This project has no contract yet. Set one up, with at
             least one layer, to see the pricing.</div>
-          <a className="button button--small" href={CLASSIC_URL}>Set up the contract</a>
+          <button className="button button--small" onClick={() => navigate("contract")}>Set up the contract</button>
         </div>
       )}
 

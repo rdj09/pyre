@@ -3,7 +3,17 @@
 import { Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Grid } from "../lib/api";
-import { CLASSIC_URL, useRouter, type Route } from "../lib/router";
+import { CLASSIC_URL, SCREENS, useRouter, type Route } from "../lib/router";
+
+const KEYWORDS: Partial<Record<Route, string>> = {
+  overview: "home programme layers tower", claims: "data losses triangle",
+  exposures: "data premium", contract: "layers terms reinstatements cedent attachment limit",
+  experience: "loss ratio ceded by year erosion waterfall", "burn-cost": "development chain ladder bf cape cod trend",
+  "freq-sev": "frequency severity distribution fit pareto lognormal poisson",
+  "exposure-rating": "curve mbbefd riebesell ilf", simulation: "aggregate monte carlo capital premium tvar",
+  changes: "audit history edits log", versions: "save saved snapshot final restore",
+  compare: "difference as original", report: "export html excel download print",
+};
 import { useStore } from "../lib/store";
 
 interface Command {
@@ -49,12 +59,9 @@ export function CommandPalette({ onFind }: Props) {
     const list: Command[] = [];
     if (project) {
       list.push(
-        go("overview", "Overview", "home programme layers tower"),
-        go("claims", "Claims", "data losses"),
-        go("exposures", "Exposures", "data premium"),
-        go("changes", "Changes", "audit history edits log"),
-        { id: "classic", group: "Go to", label: "Classic workbench", hint: "Contract, models, versions, report",
-          keywords: "contract layers burn cost experience simulation exposure rating versions saved models compare report diagnostics run pricing",
+        ...SCREENS.map((s) => go(s.route, s.label, KEYWORDS[s.route] ?? "")),
+        { id: "classic", group: "Go to", label: "Classic workbench", hint: "The previous screens",
+          keywords: "old panel diagnostics",
           run: () => { window.location.href = CLASSIC_URL; } },
       );
       list.push(

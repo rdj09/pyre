@@ -46,7 +46,10 @@ class TestShorthand(unittest.TestCase):
     def test_layer_shorthand(self):
         self.assertEqual(layer_shorthand("EXCESS_OF_LOSS", 100_000, 200_000, 1.0), "200k xs 100k")
         self.assertEqual(layer_shorthand("QUOTA_SHARE", 0, 0, 0.4), "40% quota share")
-        self.assertEqual(layer_shorthand("EXCESS_OF_LOSS", 5e6, 0, 1.0), "Unlimited xs 5m")
+        # An occurrence limit of 0 cedes nothing: it is shown as 0, never as unlimited.
+        self.assertEqual(layer_shorthand("EXCESS_OF_LOSS", 5e6, 0, 1.0), "0 xs 5m")
+        self.assertEqual(layer_shorthand("AGGREGATE_STOP_LOSS", 0, 0, 1.0, 1e6, 0),
+                         "Unlimited xs 1m a year")
 
     def test_display_value(self):
         self.assertEqual(display_value(300000.0), "300,000")

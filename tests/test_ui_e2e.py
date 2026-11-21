@@ -118,7 +118,7 @@ class TestEditingInTheBrowser(unittest.TestCase):
         self.page.locator("#cell-0-0").click()
         self.page.keyboard.press("Control+z")
         self.wait_cell(2, STATUS, "Open")
-        self.page.keyboard.press("Control+4")
+        self.page.keyboard.press("Control+0")
         self.page.wait_for_url("**/changes")
         table = self.page.locator("table.table")
         table.wait_for(timeout=5000)
@@ -157,3 +157,74 @@ class TestEditingInTheBrowser(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestContractEditor(unittest.TestCase):
+    """The contract and layers editor: a field saves on Enter and is marked, Esc never
+    saves, a bad value is refused under the field, reinstatements save as one change."""
+
+    page: ClassVar["Page"]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(workbench_sandbox())
+        server = launcher.start_server()
+        stack.callback(server.stop)
+        p = stack.enter_context(sync_playwright())
+        browser = _launch(p)
+        stack.callback(browser.close)
+        cls.page = browser.new_page(viewport={"width": 1600, "height": 960})
+        cls.errors: list[str] = []
+        cls.page.on("pageerror", lambda e: cls.errors.append(str(e)))
+        cls.page.goto(server.url + "start")
+        cls.page.get_by_role("button", name="Open the demo project").click()
+        cls.page.wait_for_url("**/overview")
+        cls.page.locator(".overview").wait_for()
+        cls.page.keyboard.press("Control+4")
+        cls.page.wait_for_url("**/contract")
+        cls.page.get_by_role("button", name="Layer 1").first.click()
+        cls.page.get_by_role("textbox", name="Limit (USD)", exact=True).wait_for()
+
+    def test_1_enter_saves_and_marks_the_field(self):
+        limit = self.page.get_by_role("textbox", name="Limit (USD)", exact=True)
+        limit.click()
+        limit.press("Control+a")
+        limit.type("250k")
+        limit.press("Enter")
+        self.page.get_by_text("Was 200,000.").wait_for(timeout=10000)
+        self.assertEqual(limit.input_value(), "250,000")
+        self.page.locator(".summary").get_by_text("250k xs 100k").wait_for(timeout=10000)
+
+    def test_2_escape_never_saves(self):
+        attachment = self.page.get_by_role("textbox", name="Attachment (USD)", exact=True)
+        attachment.click()
+        attachment.press("Control+a")
+        attachment.type("999")
+        attachment.press("Escape")
+        self.page.wait_for_timeout(500)
+        self.assertEqual(attachment.input_value(), "100,000")
+        self.assertIn("1 edit", self.page.locator(".topbar").inner_text())
+
+    def test_3_bad_value_is_refused_under_the_field(self):
+        line = self.page.get_by_label("Written line")
+        line.click()
+        line.press("Control+a")
+        line.type("150")
+        line.press("Enter")
+        self.page.get_by_role("alert").filter(has_text="100%").wait_for(timeout=5000)
+        line.press("Escape")
+        self.assertIn("1 edit", self.page.locator(".topbar").inner_text())
+
+    def test_4_reinstatements_are_one_change(self):
+        count = self.page.get_by_label("Reinstatements")
+        count.click()
+        count.press("Control+a")
+        count.type("2")
+        count.press("Enter")
+        self.page.get_by_label("2nd at").wait_for(timeout=10000)
+        self.page.get_by_role("button", name="Undo layer 1 reinstatements, reinstatement rates"
+                              ).wait_for(timeout=5000)
+        self.assertEqual(self.errors, [])

@@ -263,3 +263,82 @@ export const api = {
       `/api/cell/history?entity=${encodeURIComponent(entity)}&key=${encodeURIComponent(key)}` +
       `&field=${encodeURIComponent(field)}`),
 };
+
+// -- forms: contract, layers, model settings ---------------------------------------------
+
+export type FieldKind =
+  | "text" | "amount" | "percent" | "integer" | "number" | "date" | "select" | "bool"
+  | "rates" | "fx" | "years" | "year_values";
+
+export interface FieldOption {
+  value: string | number | boolean;
+  label: string;
+  help?: string;
+}
+
+export interface FormField {
+  key: string;
+  label: string;
+  kind: FieldKind;
+  group?: string;
+  help?: string;
+  required?: boolean;
+  value: unknown;
+  options?: FieldOption[];
+  applies?: boolean;
+  reason?: string;
+  maximum?: number | null;
+  minimum?: number | null;
+  unit?: string;
+  edited?: { original: unknown; by?: string; at?: string } | null;
+  /** Year lists and per-year values: the years to offer. */
+  years?: number[];
+  placeholder?: string;
+}
+
+export interface LayerDetail {
+  id: number;
+  name: string;
+  type: string;
+  type_label: string;
+  added: boolean;
+  fields: FormField[];
+  unused: string[];
+  warnings: string[];
+  capacity: number | null;
+}
+
+export interface ContractDetail {
+  contract: { fields: FormField[]; warnings: string[] } | null;
+  new_contract: { fields: FormField[]; warnings: string[] } | null;
+  layers: LayerDetail[];
+  removed: { id: number; name: string; by: string; at: string }[];
+  tower: string[];
+  types: FieldOption[];
+  suggested: Record<string, unknown>;
+  new_layer: Record<string, FormField[]>;
+  setup: boolean;
+  currency: string;
+}
+
+type Saved = { changed: boolean; state: Snapshot };
+
+export const forms = {
+  contract: () => request<ContractDetail>("GET", "/api/contract"),
+  createContract: (values: Record<string, unknown>) =>
+    request<Saved>("POST", "/api/contract", { values }),
+  setContractField: (field: string, value: unknown) =>
+    request<Saved>("POST", "/api/contract", { field, value }),
+  setLayerField: (id: number, field: string, value: unknown) =>
+    request<Saved>("POST", "/api/layers/set", { id, field, value }),
+  setLayerFields: (id: number, values: Record<string, unknown>) =>
+    request<Saved>("POST", "/api/layers/set", { id, values }),
+  addLayer: (values: Record<string, unknown>) =>
+    request<Saved & { id: number }>("POST", "/api/layers/add", { values }),
+  removeLayer: (id: number) => request<Saved>("POST", "/api/layers/remove", { id }),
+  revert: (entity: string, key: string, field: string) =>
+    request<Saved>("POST", "/api/cell/revert", { entity, key, field }),
+  /** A removed layer back, as it was (reverts the removal). */
+  restoreLayer: (id: number) =>
+    request<Saved>("POST", "/api/cell/revert", { entity: "layers", key: String(id), field: "__removed__" }),
+};

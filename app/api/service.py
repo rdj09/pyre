@@ -11,6 +11,7 @@ simulation step (``tick``). The front end long-polls ``state(after=rev)`` to sta
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -21,7 +22,15 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 import pandas as pd
 
-from app.audit import CLAIMS_EDITABLE, CLAIMS_ROW_LEVEL, EXPOSURES_EDITABLE, to_jsonable
+from app.api import editors
+from app.audit import (
+    ADDED_FIELD,
+    CLAIMS_EDITABLE,
+    CLAIMS_ROW_LEVEL,
+    EXPOSURES_EDITABLE,
+    REMOVED_FIELD,
+    to_jsonable,
+)
 from app.models_service import MODEL_KEYS, MODEL_TITLES
 from app.project import events as ev
 from app.project import recent
@@ -200,14 +209,18 @@ def compact_amount(value: float) -> str:
     return f"{value:g}"
 
 
-def layer_shorthand(layer_type: str, attachment: float, limit: float, cession: float) -> str:
-    """``200k xs 100k`` for the excess-of-loss family, ``40% QS`` for a quota share."""
+def layer_shorthand(layer_type: str, attachment: float, limit: float, cession: float,
+                    aggregate_attachment: float = 0.0, aggregate_limit: float = 0.0) -> str:
+    """``200k xs 100k`` for the excess-of-loss family, ``40% quota share``, and a stop
+    loss by its annual terms. An occurrence limit of 0 cedes nothing (it is not
+    "unlimited"), so it shows as 0; an annual limit of 0 is no annual limit."""
     if layer_type == "QUOTA_SHARE":
         return f"{cession * 100:g}% quota share"
     if layer_type == "SURPLUS_SHARE":
         return "Surplus share"
-    if limit <= 0:
-        return f"Unlimited xs {compact_amount(attachment)}"
+    if layer_type == "AGGREGATE_STOP_LOSS":
+        top = compact_amount(aggregate_limit) if aggregate_limit > 0 else "Unlimited"
+        return f"{top} xs {compact_amount(aggregate_attachment)} a year"
     return f"{compact_amount(limit)} xs {compact_amount(attachment)}"
 
 
@@ -224,6 +237,42 @@ _LAYER_LABELS = {
 
 def _label(field: str) -> str:
     return _LABELS.get(field) or _LAYER_LABELS.get(field) or field.replace("_", " ").capitalize()
+
+
+def _field_label(entity: str, field: str) -> str:
+    """A changed field in the user's terms (the Changes screen, undo labels)."""
+    if not field:
+        return ""
+    if field == ADDED_FIELD:
+        return "Added"
+    if field == REMOVED_FIELD:
+        return "Removed"
+    if entity in ("contract", "layers"):
+        return editors.FIELD_LABELS.get(field) or _label(field)
+    return _label(field)
+
+
+def _change_text(entity: str, key: str, field: str, text: Any) -> str:
+    """A before/after value of a contract, layer or setting change, readably."""
+    if text in (None, ""):
+        return ""
+    try:
+        value = json.loads(str(text))
+    except (TypeError, ValueError):
+        value = str(text)  # plain text (an enum name, a date)
+    if entity == "layers" and field in (ADDED_FIELD, REMOVED_FIELD) and isinstance(value, dict):
+        layer_type = str(value.get("layer_type"))
+        return f"{value.get('layer_name') or 'Layer ' + key}: " + layer_shorthand(
+            layer_type, float(value.get("occurrence_attachment") or 0),
+            float(value.get("occurrence_limit") or 0), float(value.get("cession") or 1.0),
+            float(value.get("aggregate_attachment") or 0),
+            float(value.get("aggregate_limit") or 0))
+    shown = editors.display_field(field, value) if entity != "settings" else None
+    if shown is not None:
+        return shown
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return display_value(value)
 
 
 def display_value(value: Any) -> str:
@@ -488,6 +537,101 @@ class WorkbenchApi:
         result = self._command(lambda p: p.revert_all(entity))
         return {"changed": result is not None, "state": self.snapshot()}
 
+    # -- contract and layers -----------------------------------------------------------------
+
+    def contract_detail(self) -> dict[str, Any]:
+        """The contract and layers editor: every field with its value, whether it was
+        edited (and from what), help, and the checks on each layer and the tower."""
+        session = self._session()
+        state = self.state
+        edited = {**self._edited_cells("contract"), **self._edited_cells("layers")}
+        added = {key for (entity, key, f) in edited if entity == "layers" and f == ADDED_FIELD}
+        removed = [
+            {"id": int(key), "name": (mark.get("original") or {}).get("layer_name") or
+             f"Layer {key}", "by": mark.get("by"), "at": mark.get("at")}
+            for (entity, key, f), mark in edited.items()
+            if entity == "layers" and f == REMOVED_FIELD
+        ]
+        meta = state.contract_metadata
+        return {
+            "contract": None if meta is None else editors.contract_view(meta, edited),
+            "new_contract": editors.contract_view_defaults(self._latest_data_year())
+            if meta is None else None,
+            "layers": [editors.layer_view(layer, edited, added=str(layer.layer_id) in added)
+                       for layer in state.layers],
+            "removed": sorted(removed, key=lambda r: r["id"]),
+            "tower": editors.tower_notes(state.layers),
+            "types": [{"value": k, "label": label, "help": h} for k, label, h in
+                      editors.LAYER_TYPES],
+            "suggested": (suggested := editors.suggested_layer(state.layers)),
+            "new_layer": editors.new_layer_forms(suggested),
+            "setup": session.layers_setup_phase(),
+            "currency": self._currency(),
+        }
+
+    def _editor(self, command: Callable[[], Any]) -> Any:
+        try:
+            return command()
+        except editors.EditorError as exc:
+            raise ApiError(str(exc)) from exc
+
+    def create_contract(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        """The first contract of a project (its original)."""
+        if self.state.contract_metadata is not None:
+            raise ApiError("This project already has a contract; edit its fields instead.",
+                           status=409)
+        meta = self._editor(lambda: editors.contract_from(values))
+        self._command(lambda p: p.set_contract(meta))
+        return {"changed": True, "state": self.snapshot()}
+
+    def set_contract_field(self, field: str, value: Any) -> dict[str, Any]:
+        current = self.state.contract_metadata
+        if current is None:
+            raise ApiError("Create the contract first.", status=409)
+        meta = self._editor(lambda: editors.contract_from(
+            {field: value}, to_jsonable(current.to_dict())))
+        result = self._command(lambda p: p.set_contract(meta))
+        return {"changed": bool(result), "state": self.snapshot()}
+
+    def _layer(self, layer_id: Any) -> Any:
+        try:
+            lid = int(layer_id)
+        except (TypeError, ValueError) as exc:
+            raise ApiError("Name the layer by its ID.") from exc
+        layer = next((lyr for lyr in self.state.layers if lyr.layer_id == lid), None)
+        if layer is None:
+            raise ApiError(f"There is no layer {lid}.", status=404)
+        return layer
+
+    def set_layer_field(self, layer_id: Any, field: str, value: Any) -> dict[str, Any]:
+        layer = self._layer(layer_id)
+        clean = self._editor(lambda: editors.clean_layer_value(field, value))
+        result = self._command(lambda p: p.set_layer_field(layer.layer_id, field, clean))
+        return {"changed": result is not None, "state": self.snapshot()}
+
+    def set_layer_fields(self, layer_id: Any, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Several fields of one layer as one change (the reinstatement schedule)."""
+        layer = self._layer(layer_id)
+        if not values:
+            raise ApiError("There is nothing to change.")
+        clean = self._editor(lambda: {k: editors.clean_layer_value(k, v)
+                                      for k, v in values.items()})
+        result = self._command(lambda p: p.set_layer_fields(layer.layer_id, clean))
+        return {"changed": bool(result), "state": self.snapshot()}
+
+    def add_layer(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        self._session()
+        if self.state.contract_metadata is None:
+            raise ApiError("Create the contract first, then add its layers.", status=409)
+        layer = self._editor(lambda: editors.new_layer(values, self.state.layers))
+        self._command(lambda p: p.add_layer(layer))
+        return {"changed": True, "id": layer.layer_id, "state": self.snapshot()}
+
+    def remove_layer(self, layer_id: Any) -> dict[str, Any]:
+        layer = self._layer(layer_id)
+        self._command(lambda p: p.remove_layer(layer.layer_id))
+        return {"changed": True, "state": self.snapshot()}
+
     def _stack_label(self, which: str) -> Optional[str]:
         session = self.state.project
         if session is None:
@@ -499,6 +643,11 @@ class WorkbenchApi:
         if event is None:
             return None
         size = session.group_size(event.seq) if event.kind == "set" else 1
+        if size > 1 and event.entity == "layers":
+            members = [e for e in session.store.events()
+                       if e.seq == event.seq or (e.kind == "set" and e.target_seq == event.seq)]
+            return f"layer {event.record_key} " + ", ".join(
+                _label(e.field or "").lower() for e in members)
         return f"paste of {size:,} cells" if size > 1 else describe_change(event)
 
     def undo(self) -> dict[str, Any]:
@@ -596,10 +745,24 @@ class WorkbenchApi:
                 "limit": limit,
                 "aggregate_limit": float(d.get("aggregate_limit") or 0.0),
                 "reinstatements": int(d.get("number_of_reinstatements") or 0),
-                "shorthand": layer_shorthand(layer_type, attachment, limit,
-                                             float(d.get("cession") or 1.0)),
+                "shorthand": layer_shorthand(
+                    layer_type, attachment, limit, float(d.get("cession") or 1.0),
+                    float(d.get("aggregate_attachment") or 0.0),
+                    float(d.get("aggregate_limit") or 0.0)),
             })
         return out
+
+    def _latest_data_year(self) -> Optional[int]:
+        frame = self.state.exposures_frame
+        if frame is None or frame.empty or "exposure_period_start" not in frame:
+            frame = self.state.claims_frame
+            column = "loss_date"
+        else:
+            column = "exposure_period_start"
+        if frame is None or frame.empty or column not in frame:
+            return None
+        years = pd.to_datetime(frame[column], errors="coerce").dt.year.dropna()
+        return int(years.max()) if not years.empty else None
 
     def _currency(self) -> str:
         frame = self.state.claims_frame
@@ -831,9 +994,12 @@ class WorkbenchApi:
         for record in records:
             row = {k: _json(v) for k, v in record.items()}
             field = str(row.get("field") or "")
-            row["field_label"] = _label(field) if field else ""
             entity = str(row.get("entity") or "")
             key = str(row.get("record_key") or "")
+            row["field_label"] = _field_label(entity, field)
+            if entity in ("layers", "contract", "settings") and field:
+                for side in ("original", "before", "after"):
+                    row[side] = _change_text(entity, key, field, row.get(side))
             if entity == "claims" and "|" in key:
                 claim, month = key.rsplit("|", 1)
                 row["record_label"] = claim if field and field not in CLAIMS_ROW_LEVEL \
@@ -842,6 +1008,8 @@ class WorkbenchApi:
                 row["record_label"] = f"Layer {key}"
             elif entity == "settings" and key:
                 row["record_label"] = MODEL_TITLES.get(key, key)
+            elif entity == "contract":
+                row["record_label"] = "Contract"
             else:
                 row["record_label"] = key
             if row.get("kind") == "load_dataset":

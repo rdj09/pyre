@@ -7,14 +7,21 @@ import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
-import { useRouter, type Route } from "./lib/router";
+import { MODEL_OF, screenLabel, useRouter, type Route } from "./lib/router";
 import { useStore } from "./lib/store";
 import { Changes } from "./screens/Changes";
+import { Compare } from "./screens/Compare";
+import { Contract } from "./screens/Contract";
 import { DataScreen } from "./screens/DataScreen";
+import { ModelScreen } from "./screens/ModelScreen";
 import { Overview } from "./screens/Overview";
+import { Report } from "./screens/Report";
 import { Start } from "./screens/Start";
+import { Versions } from "./screens/Versions";
 
-const NUMBERED: Route[] = ["overview", "claims", "exposures", "changes"];
+/** Ctrl+1 to Ctrl+9, then Ctrl+0 for Changes. */
+export const NUMBERED: Route[] = ["overview", "claims", "exposures", "contract", "experience",
+  "burn-cost", "freq-sev", "exposure-rating", "simulation", "changes"];
 
 function typingIn(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -37,9 +44,7 @@ export function App() {
   }, [snapshot, project, route, navigate]);
 
   useEffect(() => {
-    const titles: Record<Route, string> = { start: "Start", overview: "Overview", claims: "Claims",
-      exposures: "Exposures", changes: "Changes" };
-    document.title = [route ? titles[route] : null, project?.name, "Freyja"].filter(Boolean).join(" – ");
+    document.title = [screenLabel(route) || null, project?.name, "Freyja"].filter(Boolean).join(" – ");
   }, [route, project?.name]);
 
   useEffect(() => {
@@ -64,9 +69,9 @@ export function App() {
       } else if (ctrl && key === "y" && project) {
         event.preventDefault();
         store.redo();
-      } else if (ctrl && /^[1-4]$/.test(event.key) && project) {
+      } else if (ctrl && /^[0-9]$/.test(event.key) && project) {
         event.preventDefault();
-        navigate(NUMBERED[Number(event.key) - 1]);
+        navigate(NUMBERED[event.key === "0" ? 9 : Number(event.key) - 1]);
       } else if (event.key === "?" && !ctrl) {
         event.preventDefault();
         store.setShortcutsOpen(true);
@@ -110,6 +115,16 @@ export function App() {
                          focusKey={focus?.entity === route ? focus.key : null} onFocused={clearFocus} />;
   } else if (route === "changes") {
     screen = <Changes />;
+  } else if (route === "contract") {
+    screen = <Contract />;
+  } else if (route && MODEL_OF[route]) {
+    screen = <ModelScreen key={route} route={route} model={MODEL_OF[route]!} />;
+  } else if (route === "versions") {
+    screen = <Versions />;
+  } else if (route === "compare") {
+    screen = <Compare />;
+  } else if (route === "report") {
+    screen = <Report />;
   }
 
   return (

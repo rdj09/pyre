@@ -364,6 +364,24 @@ class ProjectSession:
         )
         return self._commit([draft])[0]
 
+    def set_layer_fields(self, layer_id: int, values: Mapping[str, Any]) -> list[Event]:
+        """Edit several fields of one layer as ONE change (one undo step) -- e.g. the
+        number of reinstatements with their rates. Validated in order, all or nothing;
+        no-op fields are skipped. Returns the stored events (``[]``: nothing changed)."""
+        layers = list(self.state.layers)
+        drafts: list[Event] = []
+        for column, value in values.items():
+            layers, rec = apply_layer_edit(layers, layer_id, column, value)
+            if rec is None:
+                continue
+            drafts.append(Event(
+                seq=0, kind="set", entity="layers", record_key=str(layer_id), field=column,
+                old_value=_json(rec.old_value), new_value=_json(rec.new_value),
+                dataset_id=self._dataset_id("layers"),
+                target_seq=ev.GROUP_LEADER if drafts else None,
+            ))
+        return self._commit(drafts) if drafts else []
+
     def add_layer(self, layer: RILayer, *, as_edit: Optional[bool] = None) -> Event:
         """Add a layer (``as_edit``: force an ``add_layer`` edit, else by setup phase)."""
         if any(existing.layer_id == layer.layer_id for existing in self.state.layers):

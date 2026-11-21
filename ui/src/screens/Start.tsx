@@ -177,8 +177,8 @@ export function Start() {
           </section>
 
           <p className="muted" style={{ marginTop: 32, fontSize: 12 }}>
-            Some screens are still in the <a href={CLASSIC_URL}>classic workbench</a>, which
-            opens the same project.
+            The <a href={CLASSIC_URL}>classic workbench</a> is still available and opens the
+            same project.
           </p>
         </div>
       </main>

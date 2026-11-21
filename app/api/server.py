@@ -258,6 +258,49 @@ class CommandHandler(BaseHandler):
         self.run(actions[action])
 
 
+class ContractHandler(BaseHandler):
+    """``GET /api/contract``: the contract and layers editor. ``POST /api/contract``:
+    ``{"values": {...}}`` creates the contract, ``{"field", "value"}`` edits one field."""
+
+    def get(self) -> None:
+        self.run(self.api.contract_detail)
+
+    def post(self) -> None:
+        body = self.body()
+        if isinstance(body.get("values"), dict):
+            self.run(lambda: self.api.create_contract(body["values"]))
+        elif isinstance(body.get("field"), str) and "value" in body:
+            self.run(lambda: self.api.set_contract_field(body["field"], body["value"]))
+        else:
+            self.reply({"error": "send values (a new contract) or a field and value"}, 400)
+
+
+class LayersHandler(BaseHandler):
+    """``POST /api/layers/<add|remove|set>``: add ``{"values"}``, remove ``{"id"}``, set
+    ``{"id", "field", "value"}`` or several fields as one change ``{"id", "values"}``."""
+
+    def post(self, action: str) -> None:
+        body = self.body()
+        if action == "add":
+            values = body.get("values")
+            if not isinstance(values, dict):
+                self.reply({"error": "values are required"}, 400)
+                return
+            self.run(lambda: self.api.add_layer(values))
+        elif action == "remove":
+            self.run(lambda: self.api.remove_layer(body.get("id")))
+        elif action == "set":
+            if isinstance(body.get("values"), dict):
+                self.run(lambda: self.api.set_layer_fields(body.get("id"), body["values"]))
+            elif isinstance(body.get("field"), str) and "value" in body:
+                self.run(lambda: self.api.set_layer_field(body.get("id"), body["field"],
+                                                          body["value"]))
+            else:
+                self.reply({"error": "send a field and value, or values"}, 400)
+        else:
+            raise web.HTTPError(404)
+
+
 class ChangesHandler(BaseHandler):
     def get(self) -> None:
         try:
@@ -296,6 +339,12 @@ class FrontEndHandler(BaseHandler):
         self.finish(target.read_bytes())
 
 
+# The front end's own screens (``ui/src/lib/router.tsx``): served index.html on reload.
+APP_ROUTES = ("start", "overview", "claims", "exposures", "contract", "experience",
+              "burn-cost", "freq-sev", "exposure-rating", "simulation", "changes", "versions",
+              "compare", "report")
+
+
 def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
     """URL patterns for ``pn.serve(extra_patterns=...)`` (or a plain ``tornado`` app)."""
     kw = {"hub": hub}
@@ -309,9 +358,11 @@ def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
         (r"/api/cells", CellsHandler, kw),
         (r"/api/(undo|redo|recalculate|revert-all)", CommandHandler, kw),
         (r"/api/changes", ChangesHandler, kw),
+        (r"/api/contract", ContractHandler, kw),
+        (r"/api/layers/(add|remove|set)", LayersHandler, kw),
         (r"/", FrontEndHandler, kw),
         (r"/(ui/.+|favicon\.svg)", FrontEndHandler, kw),
-        (r"/(start|overview|claims|exposures|changes)/?", _AppRouteHandler, kw),
+        (rf"/({'|'.join(APP_ROUTES)})/?", _AppRouteHandler, kw),
     ]
 
 
