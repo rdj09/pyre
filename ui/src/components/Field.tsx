@@ -20,13 +20,17 @@ interface Props {
   footer?: ReactNode;
   disabled?: boolean;
   compact?: boolean;
+  /** Keep the label for assistive technology only (a cell in a table). */
+  hideLabel?: boolean;
+  /** How the edit marker names the value it differs from: "Was" (an edit) or "Default". */
+  wasPrefix?: string;
 }
 
 function percentText(value: number): string {
   return (value * 100).toLocaleString("en-GB", { maximumFractionDigits: 4, useGrouping: false });
 }
 
-export function displayValue(field: Pick<FormField, "kind" | "options">, value: unknown): string {
+export function displayValue(field: Pick<FormField, "kind" | "options" | "plain">, value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
   switch (field.kind) {
     case "amount":
@@ -34,7 +38,8 @@ export function displayValue(field: Pick<FormField, "kind" | "options">, value: 
     case "percent":
       return typeof value === "number" ? `${percentText(value)}%` : String(value);
     case "integer":
-      return typeof value === "number" ? value.toLocaleString("en-GB") : String(value);
+      return typeof value === "number"
+        ? value.toLocaleString("en-GB", { useGrouping: !field.plain }) : String(value);
     case "number":
       return typeof value === "number"
         ? value.toLocaleString("en-GB", { maximumFractionDigits: 6 }) : String(value);
@@ -94,7 +99,9 @@ export function parseField(field: Pick<FormField, "kind" | "required" | "label" 
   return n;
 }
 
-export function Field({ field, onSave, onRevert, onFocus, suffix, footer, disabled, compact }: Props) {
+export function Field({
+  field, onSave, onRevert, onFocus, suffix, footer, disabled, compact, hideLabel, wasPrefix = "Was",
+}: Props) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -220,23 +227,23 @@ export function Field({ field, onSave, onRevert, onFocus, suffix, footer, disabl
 
   return (
     <div className={className}>
-      <label className="form-field__label" htmlFor={id}>
+      <label className={hideLabel ? "visually-hidden" : "form-field__label"} htmlFor={id}>
         {field.label}
         {suffix && <span className="form-field__suffix"> {suffix}</span>}
       </label>
       {control}
       {error && <div id={`${id}-error`} className="form-field__error" role="alert">{error}</div>}
-      {edited && (
+      {edited && !hideLabel && (
         <div id={`${id}-was`} className="form-field__was">
-          Was {displayValue(field, field.edited!.original) || "blank"}.
+          {wasPrefix} {displayValue(field, field.edited!.original) || "blank"}.
           {onRevert && (
             <button type="button" className="form-field__revert" onClick={onRevert}>
-              <RotateCcw size={12} aria-hidden="true" /> Revert
+              <RotateCcw size={12} aria-hidden="true" /> {wasPrefix === "Was" ? "Revert" : "Reset"}
             </button>
           )}
         </div>
       )}
-      {(option?.help || field.help) && !compact && (
+      {(option?.help || field.help) && !compact && !hideLabel && (
         <div id={`${id}-help`} className="form-field__help">{option?.help ?? field.help}</div>
       )}
       {footer}

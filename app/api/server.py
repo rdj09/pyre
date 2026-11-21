@@ -301,6 +301,41 @@ class LayersHandler(BaseHandler):
             raise web.HTTPError(404)
 
 
+class ModelHandler(BaseHandler):
+    """``GET /api/models/<key>``: a model's screen. ``POST /api/models/<key>/settings``
+    ``{"key", "value"}``; ``/reset`` ``{"key"?}`` (no key: every setting);
+    ``/year`` ``{"year", "column", "value"}`` (the burn cost's per-year table)."""
+
+    def get(self, model: str, action: str = "") -> None:
+        if action:
+            raise web.HTTPError(404)
+        self.run(lambda: self.api.model_page(model))
+
+    def post(self, model: str, action: str = "") -> None:
+        body = self.body()
+        if action == "settings":
+            if not isinstance(body.get("key"), str) or "value" not in body:
+                self.reply({"error": "key and value are required"}, 400)
+                return
+            self.run(lambda: self.api.set_setting(model, body["key"], body["value"]))
+        elif action == "reset":
+            self.run(lambda: self.api.reset_setting(model, body.get("key")))
+        elif action == "year" and model == "burn_cost":
+            if not isinstance(body.get("column"), str) or "value" not in body:
+                self.reply({"error": "year, column and value are required"}, 400)
+                return
+            self.run(lambda: self.api.set_year(body.get("year"), body["column"], body["value"]))
+        else:
+            raise web.HTTPError(404)
+
+
+class ChartsHandler(BaseHandler):
+    """``GET /api/charts/<page>``: the charts of a data screen (``claims``)."""
+
+    def get(self, page: str) -> None:
+        self.run(lambda: self.api.charts(page))
+
+
 class ChangesHandler(BaseHandler):
     def get(self) -> None:
         try:
@@ -360,6 +395,9 @@ def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
         (r"/api/changes", ChangesHandler, kw),
         (r"/api/contract", ContractHandler, kw),
         (r"/api/layers/(add|remove|set)", LayersHandler, kw),
+        (r"/api/models/([a-z_]+)/?", ModelHandler, kw),
+        (r"/api/models/([a-z_]+)/(settings|reset|year)", ModelHandler, kw),
+        (r"/api/charts/([a-z_]+)", ChartsHandler, kw),
         (r"/", FrontEndHandler, kw),
         (r"/(ui/.+|favicon\.svg)", FrontEndHandler, kw),
         (rf"/({'|'.join(APP_ROUTES)})/?", _AppRouteHandler, kw),

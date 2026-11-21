@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 import pandas as pd
 
 from app.api import editors
+from app.api import models as model_pages
 from app.audit import (
     ADDED_FIELD,
     CLAIMS_EDITABLE,
@@ -239,10 +240,13 @@ def _label(field: str) -> str:
     return _LABELS.get(field) or _LAYER_LABELS.get(field) or field.replace("_", " ").capitalize()
 
 
-def _field_label(entity: str, field: str) -> str:
+def _field_label(entity: str, field: str, model: str = "") -> str:
     """A changed field in the user's terms (the Changes screen, undo labels)."""
     if not field:
         return ""
+    if entity == "settings":
+        return (model_pages.SETTING_LABELS.get((model, field))
+                or model_pages.YEAR_LABELS.get(field) or _label(field))
     if field == ADDED_FIELD:
         return "Added"
     if field == REMOVED_FIELD:
@@ -267,7 +271,8 @@ def _change_text(entity: str, key: str, field: str, text: Any) -> str:
             float(value.get("occurrence_limit") or 0), float(value.get("cession") or 1.0),
             float(value.get("aggregate_attachment") or 0),
             float(value.get("aggregate_limit") or 0))
-    shown = editors.display_field(field, value) if entity != "settings" else None
+    shown = (model_pages.display_setting(key, field, value) if entity == "settings"
+             else editors.display_field(field, value))
     if shown is not None:
         return shown
     if isinstance(value, (dict, list)):
@@ -295,8 +300,13 @@ def describe_change(e: Any) -> str:
         who = e.record_key if e.entity == "exposures" else f"layer {e.record_key}"
         return f"{who} {_label(e.field or '')} to {display_value(e.new_value)}"
     if e.kind == "setting":
-        title = MODEL_TITLES.get(e.record_key or "", e.record_key or "")
-        return f"{title} {_label(e.field or '').lower()} to {display_value(e.new_value)}"
+        model, key = e.record_key or "", e.field or ""
+        title = MODEL_TITLES.get(model, model)
+        label = _field_label("settings", key, model)
+        shown = model_pages.display_setting(model, key, e.new_value)
+        if key in model_pages.YEAR_LABELS:
+            return f"{title} {label.lower()}"
+        return f"{title} {label.lower()} to {shown or display_value(e.new_value)}"
     if e.kind == "load_dataset":
         return f"load {e.entity}"
     return ev.describe(e)
@@ -631,6 +641,66 @@ class WorkbenchApi:
         layer = self._layer(layer_id)
         self._command(lambda p: p.remove_layer(layer.layer_id))
         return {"changed": True, "state": self.snapshot()}
+
+    # -- model screens ---------------------------------------------------------------------
+
+    def _model_key(self, model: str) -> str:
+        if model not in model_pages.PAGES:
+            raise ApiError(f"There is no model {model!r}.", status=404)
+        return model
+
+    def model_page(self, model: str) -> dict[str, Any]:
+        """One model's screen: settings, headline, notes, charts and tables."""
+        model = self._model_key(model)
+        self._session()
+        return model_pages.page_view(model, self.state, self._status(model))
+
+    def charts(self, page: str) -> dict[str, Any]:
+        """The charts of a screen that is not a model's (the claims)."""
+        from app.api.charts import PAGE_CHARTS, page_charts
+
+        if page not in PAGE_CHARTS:
+            raise ApiError(f"There are no charts for {page!r}.", status=404)
+        self._session()
+        return {"charts": page_charts(page, self.state.chart_bundle(), layers=self.state.layers)}
+
+    def _settings_change(self, model: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        self._session()
+        cursor = self.state.project.state.cursor if self.state.project else None
+        try:
+            self.state.update_model_settings(model, dict(values))
+        except _REJECTED as exc:
+            raise ApiError(str(exc) or "That setting was not accepted.") from exc
+        self.bump()
+        changed = self.state.project is not None and self.state.project.state.cursor != cursor
+        return {"changed": changed, "state": self.snapshot()}
+
+    def set_setting(self, model: str, key: str, value: Any) -> dict[str, Any]:
+        model = self._model_key(model)
+        clean = self._editor(lambda: model_pages.clean_setting(model, key, value, self.state))
+        return self._settings_change(model, {key: clean})
+
+    def reset_setting(self, model: str, key: Optional[str] = None) -> dict[str, Any]:
+        """Put one setting (or every setting of the model) back to its default."""
+        model = self._model_key(model)
+        defaults = model_pages.DEFAULT_SETTINGS[model]()
+        if key is None:
+            values = defaults
+        elif key in defaults:
+            values = {key: defaults[key]}
+        else:
+            raise ApiError(f"{key!r} is not a setting of this model.")
+        return self._settings_change(model, values)
+
+    def set_year(self, year: Any, column: str, value: Any) -> dict[str, Any]:
+        """One cell of the burn cost's per-year table."""
+        self._session()
+        try:
+            y = int(year)
+        except (TypeError, ValueError) as exc:
+            raise ApiError("Name the year.") from exc
+        change = self._editor(lambda: model_pages.year_change(self.state, y, column, value))
+        return self._settings_change("burn_cost", change)
 
     def _stack_label(self, which: str) -> Optional[str]:
         session = self.state.project
@@ -996,7 +1066,7 @@ class WorkbenchApi:
             field = str(row.get("field") or "")
             entity = str(row.get("entity") or "")
             key = str(row.get("record_key") or "")
-            row["field_label"] = _field_label(entity, field)
+            row["field_label"] = _field_label(entity, field, key)
             if entity in ("layers", "contract", "settings") and field:
                 for side in ("original", "before", "after"):
                     row[side] = _change_text(entity, key, field, row.get(side))

@@ -1,3 +1,5 @@
+import type { ChartSpec, ChartTable } from "../components/Chart";
+
 // Types and calls for the local API (app/api/service.py, app/api/server.py).
 
 export type CalcState = "fresh" | "updating" | "failed" | "idle";
@@ -268,7 +270,7 @@ export const api = {
 
 export type FieldKind =
   | "text" | "amount" | "percent" | "integer" | "number" | "date" | "select" | "bool"
-  | "rates" | "fx" | "years" | "year_values";
+  | "rates" | "fx" | "multi" | "year";
 
 export interface FieldOption {
   value: string | number | boolean;
@@ -294,6 +296,8 @@ export interface FormField {
   /** Year lists and per-year values: the years to offer. */
   years?: number[];
   placeholder?: string;
+  /** A number shown without grouping (a seed). */
+  plain?: boolean;
 }
 
 export interface LayerDetail {
@@ -341,4 +345,48 @@ export const forms = {
   /** A removed layer back, as it was (reverts the removal). */
   restoreLayer: (id: number) =>
     request<Saved>("POST", "/api/cell/revert", { entity: "layers", key: String(id), field: "__removed__" }),
+};
+
+// -- model screens -------------------------------------------------------------------------
+
+export interface HeadlineFigure { key: string; label: string; unit: string; value: number | string }
+
+export interface YearTable {
+  columns: { key: string; label: string; kind: string; options?: FieldOption[] }[];
+  results: { key: string; label: string; kind: string }[];
+  rows: {
+    year: number;
+    values: Record<string, unknown>;
+    own: string[];
+    disabled: string[];
+    results: Record<string, number | null> | null;
+  }[];
+}
+
+export interface ModelPage {
+  key: string;
+  title: string;
+  intro: string;
+  status: { state: CalcState; badge: string; progress: { done: number; total: number } | null; message: string };
+  ready: boolean;
+  settings: FormField[];
+  headline: HeadlineFigure[];
+  notes: string[];
+  charts: ChartSpec[];
+  tables: { key: string; title: string; table: ChartTable }[];
+  frozen: boolean;
+  years?: YearTable;
+  layer?: string | null;
+  running?: { layer: string; mean: number | null; std_error: number | null; p99: number | null }[] | null;
+}
+
+export const models = {
+  page: (model: string) => request<ModelPage>("GET", `/api/models/${model}`),
+  charts: (page: string) => request<{ charts: ChartSpec[] }>("GET", `/api/charts/${page}`),
+  set: (model: string, key: string, value: unknown) =>
+    request<Saved>("POST", `/api/models/${model}/settings`, { key, value }),
+  reset: (model: string, key?: string) =>
+    request<Saved>("POST", `/api/models/${model}/reset`, key ? { key } : {}),
+  setYear: (year: number, column: string, value: unknown) =>
+    request<Saved>("POST", "/api/models/burn_cost/year", { year, column, value }),
 };

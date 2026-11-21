@@ -4,7 +4,8 @@
 import { RotateCcw, Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DataGrid, type CellTarget, type DataGridHandle } from "../components/DataGrid";
-import { api, ApiError, type Grid, type GridRow } from "../lib/api";
+import { ChartGrid, type ChartSpec } from "../components/Chart";
+import { api, ApiError, models, type Grid, type GridRow } from "../lib/api";
 import { useStore } from "../lib/store";
 
 /** ``grid`` with ``field`` set to ``value`` on row ``key`` (on every row of the claim for a
@@ -34,6 +35,7 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
   const store = useStore();
   const { snapshot, prefs } = store;
   const [view, setView] = useState<"by_claim" | "by_row">("by_claim");
+  const [mode, setMode] = useState<"grid" | "charts">("grid");
   const [grid, setGrid] = useState<Grid | null>(null);
   const [filter, setFilter] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -124,6 +126,19 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
         </div>
       </div>
 
+      {entity === "claims" && (
+        <div className="segmented data-mode" role="tablist" aria-label="Show the claims as">
+          {(["grid", "charts"] as const).map((m) => (
+            <button key={m} role="tab" aria-selected={mode === m}
+                    className={`segmented__option${mode === m ? " segmented__option--on" : ""}`}
+                    onClick={() => setMode(m)}>
+              {m === "grid" ? "Data" : "Charts"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {mode === "charts" ? <ClaimCharts /> : (<>
       <div className="grid-toolbar">
         {entity === "claims" && (
           <div className="segmented" role="radiogroup" aria-label="Rows">
@@ -163,6 +178,25 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
         </span>
         <span>{shown ? "Double-click or press Enter to edit. Ctrl+V pastes a block from Excel. Right-click for the history." : ""}</span>
       </div>
+      </>)}
     </div>
   );
+}
+
+/** The claims' charts: triangles, years, largest claims, paid against incurred, status. */
+function ClaimCharts() {
+  const { snapshot } = useStore();
+  const key = snapshot?.data.keys.claims;
+  const [charts, setCharts] = useState<ChartSpec[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    models.charts("claims")
+      .then((r) => live && setCharts(r.charts))
+      .catch((e) => live && setError(e instanceof ApiError ? e.message : String(e)));
+    return () => { live = false; };
+  }, [key]);
+  if (error) return <div className="callout callout--danger" role="alert">{error}</div>;
+  if (!charts) return <p className="muted">Loading the charts.</p>;
+  return <div className="data-charts"><ChartGrid charts={charts} /></div>;
 }

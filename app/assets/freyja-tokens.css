@@ -77,6 +77,12 @@
   --fx-series-4: #8C98A6;
   --fx-series-5: #4F7F5A;
   --fx-series-6: #A94438;
+  --fx-chart-1: #2F6DB5;
+  --fx-chart-2: #C98A2E;
+  --fx-chart-3: #C2557E;
+  --fx-chart-4: #5E8F2A;
+  --fx-chart-5: #7660C8;
+  --fx-chart-6: #2A9D8F;
 }
 :root[data-theme="dark"] {
   --fx-bg: #0A1826;
@@ -118,6 +124,12 @@
   --fx-series-4: #8C98A6;
   --fx-series-5: #6FAF7B;
   --fx-series-6: #D9695A;
+  --fx-chart-1: #4F8FDB;
+  --fx-chart-2: #B8862E;
+  --fx-chart-3: #D4668F;
+  --fx-chart-4: #6E9A36;
+  --fx-chart-5: #9283E6;
+  --fx-chart-6: #16A08F;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -160,5 +172,11 @@
     --fx-series-4: #8C98A6;
     --fx-series-5: #6FAF7B;
     --fx-series-6: #D9695A;
+    --fx-chart-1: #4F8FDB;
+    --fx-chart-2: #B8862E;
+    --fx-chart-3: #D4668F;
+    --fx-chart-4: #6E9A36;
+    --fx-chart-5: #9283E6;
+    --fx-chart-6: #16A08F;
 }
 }
