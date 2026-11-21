@@ -69,6 +69,10 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
   const [editing, setEditing] = useState<{ r: number; c: number; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Esc, Enter and Tab move focus back to the grid, which blurs the editor: the blur must
+  // not save again (Esc must not save at all).
+  const skipBlur = useRef(false);
+  const committing = useRef(false);
   const [hover, setHover] = useState<{ x: number; y: number; mark: EditMark; value: unknown;
     column: Column } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; r: number; c: number } | null>(null);
@@ -190,7 +194,7 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
   }, [editing?.r, editing?.c]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const commit = useCallback(async (move: "down" | "right" | "none") => {
-    if (!editing || saving) return;
+    if (!editing || saving || committing.current) return;
     const display = rows[editing.r];
     const column = columns[editing.c];
     let value: unknown;
@@ -205,9 +209,11 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
       setEditing(null);
       setError(null);
     } else {
+      committing.current = true;
       setSaving(true);
       const problem = await onEdit(display.row.key, column.key, value);
       setSaving(false);
+      committing.current = false;
       if (problem) {
         setError(problem);
         editorRef.current?.focus();
@@ -216,12 +222,14 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
       setEditing(null);
       setError(null);
     }
+    skipBlur.current = document.activeElement === editorRef.current;
     scrollRef.current?.focus();
     if (move === "down") moveTo(r + 1, c);
     else if (move === "right") moveTo(r, c + 1);
   }, [editing, saving, rows, columns, onEdit, moveTo]);
 
   const cancel = useCallback(() => {
+    skipBlur.current = document.activeElement === editorRef.current;
     setEditing(null);
     setError(null);
     scrollRef.current?.focus();
@@ -279,9 +287,7 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
   };
 
   const onCellMouseDown = (r: number, c: number) => {
-    if (editing && (editing.r !== r || editing.c !== c)) {
-      void commit("none");
-    }
+    if (editing && (editing.r === r && editing.c === c)) return;  // clicking inside the editor
     setMenu(null);
     setActive({ r, c });
     onSelect(targetOf(r, c));
@@ -409,7 +415,10 @@ export const DataGrid = forwardRef<DataGridHandle, DataGridProps>(function DataG
                              disabled={saving}
                              onChange={(e) => { setEditing({ ...editing, text: e.target.value }); setError(null); }}
                              onKeyDown={onEditorKey}
-                             onBlur={() => { if (!error) void commit("none"); }} />
+                             onBlur={() => {
+                               if (skipBlur.current) { skipBlur.current = false; return; }
+                               if (!error) void commit("none");
+                             }} />
                     )}
                   </div>
                 );

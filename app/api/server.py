@@ -159,10 +159,14 @@ class StateHandler(BaseHandler):
         after = self.get_argument("after", None)
         if after is not None:
             try:
-                await self.hub.wait_for(int(after), LONG_POLL_SECONDS)
+                seen = int(after)
             except ValueError as exc:
                 raise web.HTTPError(400, "after must be a number") from exc
-        if self.request.connection.stream.closed():  # the page went away
+            if seen <= self.api.rev:  # a page ahead of us saw an earlier server: answer now
+                await self.hub.wait_for(seen, LONG_POLL_SECONDS)
+        connection = self.request.connection
+        stream = getattr(connection, "stream", None)
+        if stream is not None and stream.closed():  # the page went away
             return
         self.hub.seen()
         self.run(self.api.snapshot)

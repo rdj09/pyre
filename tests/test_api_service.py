@@ -247,7 +247,7 @@ class TestEditing(ApiTestCase):
         grid = self.api.grid("claims", "by_row")
         keys = [c["key"] for c in grid["columns"]]
         row = next(r for r in grid["rows"] if r["key"] == "CLM001|12")
-        values = dict(zip(keys, row["v"]))
+        values = dict(zip(keys, row["v"], strict=True))
         self.assertEqual(values["loss_date"], "2022-03-01")
         self.assertEqual(values["cumulative_incurred"], 120_000.0)
         self.assertIsNone(values["line_of_business"])

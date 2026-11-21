@@ -184,7 +184,8 @@ def _json_frame(frame: pd.DataFrame) -> list[list[Any]]:
             out[name] = col.astype(object).where(col.notna(), None)
         else:
             out[name] = [_json(v) for v in col.tolist()]
-    return out.values.tolist()
+    rows: list[list[Any]] = out.values.tolist()
+    return rows
 
 
 def compact_amount(value: float) -> str:
@@ -357,6 +358,9 @@ class WorkbenchApi:
     def open_project(self, path: str, force: bool = False) -> dict[str, Any]:
         if not (path or "").strip():
             raise ApiError("Choose a project folder to open.")
+        current = self.state.project
+        if current is not None and current.path.resolve() == Path(path.strip()).resolve():
+            return self.snapshot()  # already open here
         try:
             session = ProjectSession.open(Path(path.strip()), force=force)
         except ProjectLockedElsewhere as exc:
@@ -770,7 +774,7 @@ class WorkbenchApi:
                 if marks:
                     by_row[key] = marks
         rows = [{"key": key, "v": v, "edited": by_row.get(key, {})}
-                for key, v in zip(row_keys, values)]
+                for key, v in zip(row_keys, values, strict=True)]
         if entity == "claims" and view == "by_claim":
             month_at = keys.index("development_month")
             groups: dict[str, list[dict[str, Any]]] = {}

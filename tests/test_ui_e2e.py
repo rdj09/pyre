@@ -1,0 +1,132 @@
+"""End to end in a real browser: the new workbench over the desktop server.
+
+Skipped unless Playwright for Python is installed and a Chromium can be launched (its own,
+or the one named by ``FREYJA_E2E_CHROME``). Covers the editing contract of the grid --
+Enter saves and moves down, typing starts an edit, Esc never saves, a bad value is
+refused with a message, clicking away saves -- and that the headline figures, the edit
+markers, undo and the Changes screen follow.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import unittest
+from typing import Any, ClassVar
+
+from desktop import launcher
+from tests.desktop_support import demo_project, workbench_sandbox
+
+try:
+    from playwright.sync_api import Page, sync_playwright
+except ImportError:  # pragma: no cover - optional
+    sync_playwright = None  # type: ignore[assignment]
+
+INCURRED = 5  # column index of Incurred in the claims grid
+STATUS = 3
+
+
+def _launch(p: Any) -> Any:
+    path = os.environ.get("FREYJA_E2E_CHROME")
+    options: list[dict[str, Any]] = [{"executable_path": path}] if path else []
+    options += [{}, {"executable_path": "/usr/bin/google-chrome"}]
+    for kwargs in options:
+        try:
+            return p.chromium.launch(args=["--no-proxy-server"], **kwargs)
+        except Exception:
+            continue
+    raise unittest.SkipTest("no Chromium for Playwright")
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestEditingInTheBrowser(unittest.TestCase):
+    server: ClassVar[launcher.AppServer]
+    page: ClassVar["Page"]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        tmp = stack.enter_context(workbench_sandbox())
+        launcher.prepare_project(demo_project(tmp / "projects"))
+        # The startup project has data but no contract; the Start screen's demo has both.
+        cls.server = launcher.start_server()
+        stack.callback(cls.server.stop)
+        p = stack.enter_context(sync_playwright())
+        browser = _launch(p)
+        stack.callback(browser.close)
+        cls.page = browser.new_page(viewport={"width": 1600, "height": 960})
+        cls.errors: list[str] = []
+        cls.page.on("pageerror", lambda e: cls.errors.append(str(e)))
+        cls.page.goto(cls.server.url + "start")
+        cls.page.get_by_role("button", name="Open the demo project").click()
+        cls.page.wait_for_url("**/overview")
+        cls.page.goto(cls.server.url + "claims")
+        cls.page.wait_for_selector(f"#cell-0-{INCURRED}")
+
+    def cell(self, r: int, c: int) -> str:
+        return self.page.locator(f"#cell-{r}-{c}").inner_text().strip()
+
+    def figure(self, label: str) -> str:
+        return self.page.locator(".figure", has_text=label).locator(".figure__value").inner_text()
+
+    def edit(self, r: int, c: int, text: str, key: str = "Enter") -> None:
+        self.page.locator(f"#cell-{r}-{c}").dblclick()
+        self.page.keyboard.press("Control+a")
+        self.page.keyboard.type(text)
+        self.page.keyboard.press(key)
+
+    def wait_cell(self, r: int, c: int, text: str) -> None:
+        self.page.wait_for_function(
+            f"document.querySelector('#cell-{r}-{c}').innerText.trim() === {text!r} "
+            "&& !document.querySelector('.grid__editor')", timeout=10000)
+
+    def test_1_enter_saves_and_the_headline_follows(self):
+        self.assertEqual(self.figure("Ceded incurred"), "350,000")
+        self.edit(0, INCURRED, "300k")
+        self.wait_cell(0, INCURRED, "300,000")
+        self.page.wait_for_function(
+            "[...document.querySelectorAll('.figure')].some(f => "
+            "f.innerText.includes('Ceded incurred') && f.innerText.includes('400,000'))",
+            timeout=10000)
+        marked = self.page.locator(f"#cell-0-{INCURRED}").get_attribute("class") or ""
+        self.assertIn("grid__cell--edited", marked)
+        self.assertIn("1 edit", self.page.locator(".topbar").inner_text())
+
+    def test_2_escape_never_saves(self):
+        self.edit(1, INCURRED, "999", key="Escape")
+        self.page.wait_for_timeout(600)
+        self.assertEqual(self.cell(1, INCURRED), "60,000")
+        self.assertIn("1 edit", self.page.locator(".topbar").inner_text())
+
+    def test_3_bad_value_is_refused_with_a_message(self):
+        self.edit(1, INCURRED, "lots")
+        alert = self.page.get_by_role("alert").filter(has_text="Enter a number")
+        alert.wait_for(timeout=5000)
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_timeout(400)
+        self.assertEqual(self.cell(1, INCURRED), "60,000")
+
+    def test_4_typing_starts_an_edit_and_click_away_saves(self):
+        self.page.locator(f"#cell-2-{STATUS}").click()
+        self.page.keyboard.type("Closed")
+        self.page.locator(f"#cell-0-{STATUS}").click()  # click away: saves
+        self.wait_cell(2, STATUS, "Closed")
+        self.assertIn("2 edits", self.page.locator(".topbar").inner_text())
+
+    def test_5_undo_and_changes(self):
+        self.page.locator("#cell-0-0").click()
+        self.page.keyboard.press("Control+z")
+        self.wait_cell(2, STATUS, "Open")
+        self.page.keyboard.press("Control+4")
+        self.page.wait_for_url("**/changes")
+        table = self.page.locator("table.table")
+        table.wait_for(timeout=5000)
+        text = table.inner_text()
+        self.assertIn("Undone", text)
+        self.assertIn("CLM001 at 24 months", text)
+        self.assertEqual(self.errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

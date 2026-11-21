@@ -26,6 +26,44 @@ at `./assets`. `run_app.py` passes this to `pn.serve()` directly; the
 with `ModuleNotFoundError: No module named 'app'`. Running `panel serve` by
 hand needs the same: `PYTHONPATH=. panel serve app/main.py --static-dirs assets=app/assets`.
 
+## The new workbench (redesign, first slice)
+
+The desktop app opens the redesigned workbench: a front end in `ui/` (React and
+TypeScript, built into `app/static/`) over a local JSON API (`app/api/`). It keeps the
+Freyja brand and replaces the numbered tabs with one window:
+
+- a Navy **top bar**: project switcher, "Working copy" or the version it is based on, the
+  number of edits in effect, Undo and Redo (they name the change), the calculation status
+  and search (**Ctrl+K**);
+- a **rail** grouped Overview, Inputs, Analysis and Review;
+- a **pricing summary** above every screen: each layer's ceded incurred, loss ratio,
+  burn cost, exposure rating cost, simulated loss cost, required premium and rate on
+  line, each marked while it is updating;
+- an **inspector** for the selected cell: its current and original value, every change
+  to it, and Revert;
+- a **status bar**: saved to the project, offline, pyRE version.
+
+Screens in this slice: **Start** (recent projects, new project, open a folder, the demo
+project), **Overview** (contract, the layer tower drawn to scale with each layer's
+figures, data health, recent changes), **Claims** and **Exposures** (a fast editable
+grid: edited cells carry a gold tint *and* a corner marker, hovering shows the original
+and who changed it; claims one row per claim with expandable development, or one row
+per development point) and **Changes**. The other screens open the **classic
+workbench** at `/classic` on the same project; its header links back.
+
+Keyboard: arrows, Enter or F2 to edit, Tab, Esc in the grid; Ctrl+Z / Ctrl+Shift+Z to
+undo and redo; F9 to recalculate; Ctrl+1 to Ctrl+4 for Overview, Claims, Exposures and
+Changes; **?** lists them all. Light, dark or system theme, amounts in full, thousands
+or millions, and comfortable or compact rows are in the display menu.
+
+How it is served: `python -m desktop` starts one server on `127.0.0.1` with the new
+front end at `/`, its API at `/api/...` and the classic Panel workbench at `/classic`,
+all over one shared `WorkbenchState`. `python -m desktop --classic` serves the classic
+workbench alone, as before. The API answers only requests addressed to this machine,
+and every command needs the `X-Freyja` header and a JSON body. Developing the front end
+is described in `ui/README.md`; the built bundle is committed, so Node.js is only needed
+to change it.
+
 ## Desktop app
 
 The same workbench in its own window, served from inside the app on `127.0.0.1`:

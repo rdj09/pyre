@@ -21,6 +21,7 @@ python -m desktop --browser --port 8765        # default browser, fixed port
 | `--force` | With `--project`: open it even though its `project.lock` names another computer (Freyja cannot check that computer; the lock is taken over and changes from two computers at once can conflict). Never overrides another window on this computer. |
 | `--browser` | Use the default web browser instead of a window. |
 | `--port N` | Serve on `127.0.0.1:N` (default: a free port). Only this computer can connect. |
+| `--classic` | Open the classic (Panel) workbench only. Without it the window shows the new workbench, which links to the classic one at `/classic` for the screens it has not rebuilt yet; both share the same project. |
 
 Closing the window stops the server, closes the project (its `project.lock` is
 removed) and stops the background simulation process. When no window can be opened — pywebview not installed, no GUI toolkit, or no

@@ -110,6 +110,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         try {
           const after = revRef.current < 0 ? undefined : revRef.current;
           const next = await api.state(after, controller.signal);
+          if (after !== undefined && next.rev < after) revRef.current = -1;  // server restarted
           accept(next);
           setConnection("live");
           delay = 500;

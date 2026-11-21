@@ -19,7 +19,10 @@ sys.path.insert(0, str(REPO))
 
 from app.brand_tokens import tokens_css  # noqa: E402
 
-TARGETS = (REPO / "ui" / "src" / "styles" / "tokens.css", REPO / "app" / "assets" / "freyja-tokens.css")
+TARGETS = (
+    REPO / "ui" / "src" / "styles" / "tokens.css",
+    REPO / "app" / "assets" / "freyja-tokens.css",
+)
 
 
 def build(check: bool = False) -> list[Path]:

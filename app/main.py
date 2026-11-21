@@ -269,7 +269,9 @@ def session_safe_watchers(calc) -> None:
     calc._session_safe = True
 
 
-NEW_UI_LINK = '<a class="freyja-new-ui" href="/" title="Back to the new workbench">New workbench</a>'
+NEW_UI_LINK = (
+    '<a class="freyja-new-ui" href="/" title="Back to the new workbench">New workbench</a>'
+)
 
 
 def build_classic_app(state: WorkbenchState) -> pn.template.BootstrapTemplate:
