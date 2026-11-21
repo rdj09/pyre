@@ -163,6 +163,11 @@ def main() -> None:
         web_fonts(fonts, root / "fonts")
         (root / "fonts" / "OFL.txt").write_bytes(licence.read_bytes())
 
+    # The design tokens (no network): ui/src/styles/tokens.css and app/assets/freyja-tokens.css.
+    from build_tokens import build as build_tokens
+
+    build_tokens()
+
     for root in (ASSETS, DOCS_ASSETS):
         for p in sorted(root.rglob("*")):
             if p.is_file():
