@@ -1,0 +1,783 @@
+"""Panel-free JSON service behind the new front end.
+
+One ``WorkbenchApi`` wraps one ``WorkbenchState`` (the desktop app is single-user, so one
+state serves the window). Every method takes and returns plain JSON types; errors the user
+can act on are ``ApiError`` with a message written for them. Nothing here imports Panel or
+Tornado, so it is unit-tested without a server (``tests/test_api_service.py``).
+
+``rev`` counts changes: every accepted command bumps it, and so does a background
+simulation step (``tick``). The front end long-polls ``state(after=rev)`` to stay current.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Optional
+
+import pandas as pd
+
+from app.audit import CLAIMS_EDITABLE, CLAIMS_ROW_LEVEL, EXPOSURES_EDITABLE, to_jsonable
+from app.models_service import MODEL_KEYS, MODEL_TITLES
+from app.project import events as ev
+from app.project import recent
+from app.project.session import EditRejected, ProjectSession
+from app.project.store import DB_NAME, ProjectError, ProjectLockedElsewhere
+from app.state import WorkbenchState
+from pyre.enums import ExposureBasis
+
+log = logging.getLogger(__name__)
+
+DEMO_DIR = Path(__file__).resolve().parent.parent.parent / "examples" / "panel_demo"
+DEMO_NAME = "Demo XoL"
+
+_REJECTED = (EditRejected, KeyError, ValueError, TypeError, IndexError, ProjectError)
+ENTITIES = ("claims", "exposures")
+VIEWS = ("by_claim", "by_row")
+
+
+class ApiError(Exception):
+    """A command the user can correct; ``status`` is the HTTP status to answer with."""
+
+    def __init__(self, message: str, status: int = 400, **detail: Any) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.detail = detail
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"error": self.message, **self.detail}
+
+
+# -- columns ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Column:
+    key: str
+    label: str
+    kind: str  # text | amount | int | date | bool | enum
+    editable: bool = False
+    level: str = "row"  # row | claim (one value per claim, shown on each of its rows)
+    width: int = 120
+    options: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "key": self.key, "label": self.label, "kind": self.kind,
+            "editable": self.editable, "level": self.level, "width": self.width,
+        }
+        if self.options:
+            out["options"] = list(self.options)
+        return out
+
+
+def _claims_columns() -> list[Column]:
+    def col(key: str, label: str, kind: str, width: int = 120) -> Column:
+        level = "row" if key in CLAIMS_ROW_LEVEL else "claim"
+        if key in ("claim_id", "development_month"):
+            level = "key"
+        return Column(key, label, kind, key in CLAIMS_EDITABLE, level, width)
+
+    return [
+        col("claim_id", "Claim", "text", 112),
+        col("development_month", "Dev. month", "int", 96),
+        col("loss_date", "Loss date", "date", 112),
+        col("status", "Status", "text", 96),
+        col("cumulative_paid", "Paid", "amount", 124),
+        col("cumulative_incurred", "Incurred", "amount", 124),
+        col("contract_limit", "Contract limit", "amount", 128),
+        col("contract_deductible", "Deductible", "amount", 112),
+        col("currency", "Currency", "text", 88),
+        col("line_of_business", "Line of business", "text", 140),
+        col("report_date", "Report date", "date", 112),
+        col("policy_inception_date", "Policy inception", "date", 128),
+        col("claim_in_xs_of_deductible", "Excess of deductible", "bool", 152),
+        col("claim_year_basis", "Year basis", "text", 128),
+    ]
+
+
+def _exposure_columns() -> list[Column]:
+    def col(key: str, label: str, kind: str, width: int = 120, options: tuple[str, ...] = ()):
+        level = "key" if key == "exposure_id" else "row"
+        return Column(key, label, kind, key in EXPOSURES_EDITABLE, level, width, options)
+
+    return [
+        col("exposure_id", "Exposure", "text", 112),
+        col("exposure_name", "Name", "text", 200),
+        col("exposure_period_start", "Period start", "date", 112),
+        col("exposure_period_end", "Period end", "date", 112),
+        col("exposure_value", "Exposure value", "amount", 136),
+        col("attachment_point", "Attachment", "amount", 120),
+        col("limit", "Limit", "amount", 120),
+        col("currency", "Currency", "text", 88),
+        col("exposure_type", "Basis", "enum", 112, tuple(ExposureBasis.__members__)),
+        col("line_of_business", "Line of business", "text", 140),
+        col("aggregate", "Aggregate", "bool", 96),
+        col("stacking_id", "Stacking ID", "text", 112),
+        col("location", "Location", "text", 112),
+        col("peril", "Peril", "text", 96),
+        col("occupancy", "Occupancy", "text", 112),
+    ]
+
+
+CLAIMS_COLUMNS = _claims_columns()
+EXPOSURE_COLUMNS = _exposure_columns()
+
+LAYER_TYPE_LABELS = {
+    "EXCESS_OF_LOSS": "Excess of loss",
+    "FRANCHISE_DEDUCTIBLE": "Franchise deductible",
+    "AGGREGATE_STOP_LOSS": "Aggregate stop loss",
+    "QUOTA_SHARE": "Quota share",
+    "SURPLUS_SHARE": "Surplus share",
+}
+TRIGGER_LABELS = {"LOD": "Losses occurring", "RAD": "Risks attaching", "CMB": "Claims made"}
+
+# Per-layer headline figures: (key, label, unit, model, how to read it).
+FIGURES: tuple[tuple[str, str, str, str], ...] = (
+    ("ceded_incurred", "Ceded incurred", "amount", "experience"),
+    ("loss_ratio", "Loss ratio", "percent", "experience"),
+    ("burn_cost", "Burn cost", "percent", "burn_cost"),
+    ("rating_cost", "Exposure rating cost", "amount", "exposure"),
+    ("loss_cost", "Simulated loss cost", "amount", "aggregate"),
+    ("required_premium", "Required premium", "amount", "aggregate"),
+    ("rate_on_line", "Rate on line", "percent", "aggregate"),
+)
+
+
+# -- small helpers ------------------------------------------------------------------------------
+
+
+def _json(value: Any) -> Any:
+    """A frame cell as JSON (dates as ISO strings, NaN/NaT as ``None``)."""
+    if value is None:
+        return None
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if value is pd.NaT:
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.date().isoformat()
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()[:10] if isinstance(value, datetime) else value.isoformat()
+    return to_jsonable(value)
+
+
+def compact_amount(value: float) -> str:
+    """``200k``, ``1.5m``: the market shorthand for layer terms."""
+    if value >= 1_000_000_000:
+        return f"{value / 1_000_000_000:g}bn"
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.3g}m"
+    if value >= 1_000:
+        return f"{value / 1_000:.3g}k"
+    return f"{value:g}"
+
+
+def layer_shorthand(layer_type: str, attachment: float, limit: float, cession: float) -> str:
+    """``200k xs 100k`` for the excess-of-loss family, ``40% QS`` for a quota share."""
+    if layer_type == "QUOTA_SHARE":
+        return f"{cession * 100:g}% quota share"
+    if layer_type == "SURPLUS_SHARE":
+        return "Surplus share"
+    if limit <= 0:
+        return f"Unlimited xs {compact_amount(attachment)}"
+    return f"{compact_amount(limit)} xs {compact_amount(attachment)}"
+
+
+_LABELS = {c.key: c.label for c in (*CLAIMS_COLUMNS, *EXPOSURE_COLUMNS)}
+_LAYER_LABELS = {
+    "occurrence_attachment": "Attachment", "occurrence_limit": "Limit",
+    "aggregate_attachment": "Aggregate deductible", "aggregate_limit": "Aggregate limit",
+    "number_of_reinstatements": "Reinstatements", "reinstatement_cost": "Reinstatement rates",
+    "full_subject_premium": "Subject premium", "written_line": "Written line",
+    "signed_line": "Signed line", "layer_name": "Name", "layer_type": "Type",
+    "cession": "Cession", "sum_insured": "Sum insured",
+}
+
+
+def _label(field: str) -> str:
+    return _LABELS.get(field) or _LAYER_LABELS.get(field) or field.replace("_", " ").capitalize()
+
+
+def display_value(value: Any) -> str:
+    if value is None:
+        return "blank"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (int, float)):
+        return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.4g}"
+    return str(value)
+
+
+def describe_change(e: Any) -> str:
+    """A change in the user's terms, for Undo/Redo and toasts."""
+    if e.kind == "set" and e.entity == "claims" and e.record_key and "|" in e.record_key:
+        claim, month = e.record_key.rsplit("|", 1)
+        where = claim if e.field not in CLAIMS_ROW_LEVEL else f"{claim} at {month} months"
+        return f"{where} {_label(e.field or '')} to {display_value(e.new_value)}"
+    if e.kind == "set" and e.entity in ("exposures", "layers"):
+        who = e.record_key if e.entity == "exposures" else f"layer {e.record_key}"
+        return f"{who} {_label(e.field or '')} to {display_value(e.new_value)}"
+    if e.kind == "setting":
+        title = MODEL_TITLES.get(e.record_key or "", e.record_key or "")
+        return f"{title} {_label(e.field or '').lower()} to {display_value(e.new_value)}"
+    if e.kind == "load_dataset":
+        return f"load {e.entity}"
+    return ev.describe(e)
+
+
+def _modelling_year(value: Any) -> Optional[int]:
+    try:
+        return int(pd.Timestamp(value).year)
+    except (TypeError, ValueError):
+        return None
+
+
+# -- the service ----------------------------------------------------------------------------------
+
+
+class WorkbenchApi:
+    """The new front end's view of one workbench session."""
+
+    def __init__(self, state: Optional[WorkbenchState] = None) -> None:
+        self.state = state if state is not None else WorkbenchState()
+        self.rev = 0
+        self.message: Optional[dict[str, str]] = None  # shown once on the Start screen
+        self._last_fingerprint: tuple = ()
+
+    # -- lifecycle --------------------------------------------------------------------------
+
+    def bump(self) -> int:
+        self.rev += 1
+        return self.rev
+
+    def open_startup_project(self, force_path: Optional[Path] = None) -> None:
+        """Open the most recently used project, if any (best effort; a refusal becomes
+        the Start screen's message)."""
+        for path in recent.recent_projects()[:1]:
+            force = force_path is not None and Path(path).resolve() == Path(force_path).resolve()
+            try:
+                self._open(ProjectSession.open(path, force=force))
+            except ProjectLockedElsewhere as exc:
+                self.message = {"kind": "warning", "text": str(exc), "locked": str(exc.folder)}
+            except (ProjectError, ValueError, OSError) as exc:
+                self.message = {"kind": "danger", "text": f"Could not reopen {path}: {exc}"}
+        self.bump()
+
+    def tick(self) -> bool:
+        """Fold in background simulation progress, and notice changes made elsewhere (the
+        classic workbench shares this state); True when anything shown changed."""
+        try:
+            changed = bool(self.state.calc.poll())
+        except Exception:  # pragma: no cover - a broken poll must not stop the server loop
+            log.exception("calculation poll failed")
+            changed = False
+        fingerprint = self._fingerprint()
+        if fingerprint != self._last_fingerprint:
+            self._last_fingerprint = fingerprint
+            changed = True
+        if changed:
+            self.bump()
+        return changed
+
+    def _fingerprint(self) -> tuple:
+        session = self.state.project
+        return (
+            None if session is None else str(session.path),
+            None if session is None else session.state.cursor,
+            self.state.project_version_id,
+            tuple(sorted((k, id(v)) for k, v in self.state.model_outputs.items())),
+        )
+
+    def close(self) -> None:
+        """Release the project (its ``project.lock``) and stop following calculations."""
+        self.state.calc.close()
+        self.state.close_project()
+
+    # -- projects ---------------------------------------------------------------------------
+
+    def _open(self, session: ProjectSession) -> None:
+        self.state.open_project(session)
+        recent.remember(session.path)
+        warning = session.lock_warning
+        self.message = {"kind": "warning", "text": warning} if warning else None
+
+    def recent_projects(self) -> list[dict[str, Any]]:
+        current = self.state.project.path.resolve() if self.state.project else None
+        out = []
+        for path in recent.recent_projects():
+            db = path / DB_NAME
+            try:
+                modified = datetime.fromtimestamp(db.stat().st_mtime).isoformat(timespec="minutes")
+            except OSError:
+                modified = None
+            out.append({
+                "path": str(path),
+                "name": path.name.removesuffix(".freyja"),
+                "folder": str(path.parent),
+                "modified": modified,
+                "open": current is not None and path.resolve() == current,
+            })
+        return out
+
+    def create_project(self, name: str, folder: Optional[str] = None) -> dict[str, Any]:
+        try:
+            session = ProjectSession.create(recent.project_path(name or "", folder), name.strip())
+        except (ProjectError, ValueError, OSError) as exc:
+            raise ApiError(f"Could not create the project: {exc}") from exc
+        self._open(session)
+        self.bump()
+        return self.snapshot()
+
+    def open_project(self, path: str, force: bool = False) -> dict[str, Any]:
+        if not (path or "").strip():
+            raise ApiError("Choose a project folder to open.")
+        try:
+            session = ProjectSession.open(Path(path.strip()), force=force)
+        except ProjectLockedElsewhere as exc:
+            raise ApiError(str(exc), status=409, locked=str(exc.folder)) from exc
+        except (ProjectError, ValueError, OSError) as exc:
+            raise ApiError(f"Could not open {path}: {exc}") from exc
+        self._open(session)
+        self.bump()
+        return self.snapshot()
+
+    def open_demo(self, folder: Optional[str] = None) -> dict[str, Any]:
+        """Create (or reopen) the demo project: the bundled claims and exposures, a demo
+        contract and one 200k xs 100k excess-of-loss layer."""
+        from app.service import (
+            build_contract_metadata,
+            build_layer,
+            parse_claims_csv,
+            parse_exposures_csv,
+        )
+
+        base = Path(folder).expanduser() if folder else recent.default_projects_dir()
+        path = recent.project_path(DEMO_NAME, base)
+        current = self.state.project
+        if current is not None and current.path.resolve() == path.resolve():
+            return self.snapshot()
+        try:
+            if (path / DB_NAME).is_file():
+                self._open(ProjectSession.open(path))
+                self.bump()
+                return self.snapshot()
+            base.mkdir(parents=True, exist_ok=True)
+            session = ProjectSession.create(path, DEMO_NAME)
+        except ProjectLockedElsewhere as exc:
+            raise ApiError(str(exc), status=409, locked=str(exc.folder)) from exc
+        except (ProjectError, ValueError, OSError) as exc:
+            raise ApiError(f"Could not create the demo project: {exc}") from exc
+        session.load_many([
+            ("claims", parse_claims_csv(DEMO_DIR / "claims_demo.csv"), "demo data"),
+            ("exposures", parse_exposures_csv(DEMO_DIR / "exposures_demo.csv"), "demo data"),
+        ])
+        session.set_contract(build_contract_metadata({
+            "contract_id": "DEMO-2024", "contract_description": "Demo property excess of loss",
+            "cedent_name": "Demo Insurance plc", "trigger_basis": "LOD",
+            "indexation_clause": "FIC", "indexation_margin": 0.0,
+            "inception_date": date(2024, 1, 1), "expiration_date": date(2024, 12, 31),
+        }), source="demo data")
+        session.add_layer(build_layer({
+            "layer_id": 1, "layer_name": "Layer 1", "layer_type": "EXCESS_OF_LOSS",
+            "occurrence_attachment": 100_000, "occurrence_limit": 200_000,
+            "full_subject_premium": 2_200_000,
+        }))
+        self._open(session)
+        self.bump()
+        return self.snapshot()
+
+    def close_project(self) -> dict[str, Any]:
+        self.state.close_project()
+        self.bump()
+        return self.snapshot()
+
+    # -- commands ----------------------------------------------------------------------------
+
+    def _session(self) -> ProjectSession:
+        if self.state.project is None:
+            raise ApiError("Open or create a project first.", status=409)
+        return self.state.project
+
+    def _command(self, command: Callable[[ProjectSession], Any]) -> Any:
+        self._session()
+        try:
+            result = self.state.apply_project(command)
+        except KeyError as exc:
+            name = exc.args[0] if exc.args else ""
+            raise ApiError(f"{_label(str(name))} cannot be edited." if name
+                           else "That change was not accepted.") from exc
+        except _REJECTED as exc:
+            raise ApiError(str(exc) or "That change was not accepted.") from exc
+        self.bump()
+        return result
+
+    def set_cell(self, entity: str, key: str, field: str, value: Any) -> dict[str, Any]:
+        """Edit one claims/exposures cell, addressed by record key (``CLM001|24``,
+        ``EXP2022``). A claim-level field of a claim may be addressed by any of its rows."""
+        if entity not in ENTITIES:
+            raise ApiError(f"Cells of {entity!r} cannot be edited here.")
+        session = self._session()
+        try:
+            row = session.row_of(entity, key)
+        except _REJECTED as exc:
+            raise ApiError(str(exc)) from exc
+        result = self._command(lambda p: p.set_cell(entity, row, field, value))
+        return {"changed": result is not None, "state": self.snapshot()}
+
+    def revert_cell(self, entity: str, key: str, field: str) -> dict[str, Any]:
+        result = self._command(lambda p: p.revert_cell(entity, key, field))
+        return {"changed": result is not None, "state": self.snapshot()}
+
+    def revert_all(self, entity: Optional[str] = None) -> dict[str, Any]:
+        result = self._command(lambda p: p.revert_all(entity))
+        return {"changed": result is not None, "state": self.snapshot()}
+
+    def _stack_label(self, which: str) -> Optional[str]:
+        session = self.state.project
+        if session is None:
+            return None
+        stack = session.state.undo_stack if which == "undo" else session.state.redo_stack
+        if not stack:
+            return None
+        event = next((e for e in session.store.events() if e.seq == stack[-1]), None)
+        return None if event is None else describe_change(event)
+
+    def undo(self) -> dict[str, Any]:
+        self._session()
+        label = self._stack_label("undo")
+        self._command(lambda p: p.undo())
+        return {"done": f"Undone: {label}" if label else "Undone", "state": self.snapshot()}
+
+    def redo(self) -> dict[str, Any]:
+        self._session()
+        label = self._stack_label("redo")
+        self._command(lambda p: p.redo())
+        return {"done": f"Redone: {label}" if label else "Redone", "state": self.snapshot()}
+
+    def recalculate(self) -> dict[str, Any]:
+        self.state.recalculate(force=True)
+        self.bump()
+        return self.snapshot()
+
+    # -- reads -------------------------------------------------------------------------------
+
+    def snapshot(self) -> dict[str, Any]:
+        """Everything the shell shows: project, contract, layers, headline figures per
+        layer with their freshness, model status and data health."""
+        state = self.state
+        return {
+            "rev": self.rev,
+            "message": self.message,
+            "project": self._project_info(),
+            "contract": self._contract(),
+            "layers": self._layers(),
+            "summary": self._summary(),
+            "models": self._models(),
+            "data": self._data_health(),
+            "ready": state.is_ready_to_price(),
+            "calc": self._calc(),
+            "currency": self._currency(),
+        }
+
+    def _project_info(self) -> Optional[dict[str, Any]]:
+        session = self.state.project
+        if session is None:
+            return None
+        rs = session.state
+        version = None
+        if self.state.project_version_id is not None:
+            try:
+                info = session.store.version(self.state.project_version_id)
+                version = {"id": info.id, "label": info.label, "final": info.is_final}
+            except Exception:  # a deleted version: no chip
+                version = None
+        return {
+            "name": session.name,
+            "path": str(session.path),
+            "edits": len(rs.active),
+            "can_undo": rs.can_undo,
+            "can_redo": rs.can_redo,
+            "undo_label": self._stack_label("undo"),
+            "redo_label": self._stack_label("redo"),
+            "version": version,
+            "versions": len(session.store.list_versions()),
+            "lock_warning": session.lock_warning,
+        }
+
+    def _contract(self) -> Optional[dict[str, Any]]:
+        meta = self.state.contract_metadata
+        if meta is None:
+            return None
+        d = meta.to_dict()
+        trigger = to_jsonable(d.get("trigger_basis"))
+        return {
+            "id": d.get("contract_id"),
+            "description": d.get("contract_description") or "",
+            "cedent": d.get("cedent_name") or "",
+            "inception": _json(d.get("inception_date")),
+            "expiration": _json(d.get("expiration_date")),
+            "trigger": TRIGGER_LABELS.get(str(trigger), str(trigger)),
+        }
+
+    def _layers(self) -> list[dict[str, Any]]:
+        out = []
+        for layer in self.state.layers:
+            d = to_jsonable(layer.to_dict())
+            layer_type = str(d.get("layer_type"))
+            attachment = float(d.get("occurrence_attachment") or 0.0)
+            limit = float(d.get("occurrence_limit") or 0.0)
+            out.append({
+                "id": d.get("layer_id"),
+                "name": d.get("layer_name"),
+                "type": layer_type,
+                "type_label": LAYER_TYPE_LABELS.get(layer_type, layer_type),
+                "attachment": attachment,
+                "limit": limit,
+                "aggregate_limit": float(d.get("aggregate_limit") or 0.0),
+                "reinstatements": int(d.get("number_of_reinstatements") or 0),
+                "shorthand": layer_shorthand(layer_type, attachment, limit,
+                                             float(d.get("cession") or 1.0)),
+            })
+        return out
+
+    def _currency(self) -> str:
+        frame = self.state.claims_frame
+        if frame is not None and not frame.empty and "currency" in frame:
+            values = frame["currency"].dropna().astype(str).unique()
+            if len(values) == 1:
+                return str(values[0])
+        return ""
+
+    def _status(self, model: str) -> dict[str, Any]:
+        status = self.state.calc.status(model)
+        progress = None
+        if status.progress is not None and status.progress.n_total:
+            progress = {"done": status.progress.n_done, "total": status.progress.n_total}
+        return {"state": status.state, "badge": status.badge(), "progress": progress,
+                "message": status.message}
+
+    def _summary(self) -> dict[str, Any]:
+        outputs = self.state.model_outputs
+        results = self.state.results
+        burn_settings = self.state.model_settings.get("burn_cost", {})
+        layers = self._layers()
+        burn_layer = burn_settings.get("layer_id")
+        if burn_layer is None and layers:
+            burn_layer = layers[0]["id"]
+        statuses = {model: self._status(model) for model in MODEL_KEYS}
+
+        def headline(model: str, key: str) -> Optional[float]:
+            output = outputs.get(model)
+            value = None if output is None else output.headline.get(key)
+            return None if value is None or (isinstance(value, float) and math.isnan(value)) \
+                else float(value)
+
+        loss_ratio: dict[Any, Optional[float]] = {}
+        if results is not None and not results.by_layer_year.empty:
+            for layer_id, group in results.by_layer_year.groupby("layer_id"):
+                earned = float(group["earned_premium"].sum())
+                ceded = float(group["ceded_incurred"].sum())
+                loss_ratio[int(layer_id)] = ceded / earned if earned > 0 else None
+
+        rows = []
+        for layer in layers:
+            name = layer["name"]
+            premium = headline("aggregate", f"required_premium[{name}]")
+            values = {
+                "ceded_incurred": headline("experience", f"ceded_incurred[{name}]"),
+                "loss_ratio": loss_ratio.get(layer["id"]),
+                "burn_cost": headline("burn_cost", "weighted_burn_cost")
+                if layer["id"] == burn_layer else None,
+                "rating_cost": headline("exposure", f"rating_cost[{name}]"),
+                "loss_cost": headline("aggregate", f"loss_cost[{name}]"),
+                "required_premium": premium,
+                "rate_on_line": premium / layer["limit"]
+                if premium is not None and layer["limit"] > 0 else None,
+            }
+            figures = []
+            for key, label, unit, model in FIGURES:
+                if key == "burn_cost" and layer["id"] != burn_layer:
+                    continue
+                figures.append({
+                    "key": key, "label": label, "unit": unit, "model": model,
+                    "value": values[key], **{k: statuses[model][k] for k in ("state", "badge")},
+                })
+            rows.append({"id": layer["id"], "name": name, "shorthand": layer["shorthand"],
+                         "figures": figures})
+        programme = headline("aggregate", "required_premium_programme")
+        return {
+            "layers": rows,
+            "programme": {"required_premium": programme, **statuses["aggregate"]},
+        }
+
+    def _models(self) -> dict[str, Any]:
+        out = {}
+        for key in MODEL_KEYS:
+            output = self.state.model_outputs.get(key)
+            out[key] = {
+                "title": MODEL_TITLES[key],
+                "notes": list(output.notes) if output is not None else [],
+                **self._status(key),
+            }
+        return out
+
+    def _calc(self) -> dict[str, Any]:
+        calc = self.state.calc
+        progress = calc.progress()
+        return {
+            "busy": calc.busy(),
+            "updating": sorted(calc.stale_models()),
+            "progress": None if progress is None or not progress.n_total
+            else {"done": progress.n_done, "total": progress.n_total},
+            "error": calc.results_error,
+        }
+
+    def _data_health(self) -> dict[str, Any]:
+        claims = self.state.claims_frame
+        exposures = self.state.exposures_frame
+        out: dict[str, Any] = {"claims": None, "exposures": None}
+        if claims is not None and not claims.empty:
+            per_claim = claims.sort_values("development_month").groupby("claim_id").tail(1)
+            years = sorted({y for y in (_modelling_year(v) for v in per_claim["loss_date"])
+                            if y is not None})
+            status = per_claim["status"].fillna("").astype(str).str.lower()
+            out["claims"] = {
+                "count": int(per_claim.shape[0]),
+                "rows": int(claims.shape[0]),
+                "open": int((status == "open").sum()),
+                "years": years,
+                "incurred": float(per_claim["cumulative_incurred"].sum()),
+                "largest": float(per_claim["cumulative_incurred"].max()),
+            }
+        if exposures is not None and not exposures.empty:
+            years = sorted({y for y in (_modelling_year(v)
+                                        for v in exposures["exposure_period_start"])
+                            if y is not None})
+            out["exposures"] = {
+                "count": int(exposures.shape[0]),
+                "years": years,
+                "value": float(exposures["exposure_value"].sum()),
+            }
+        edits = self.state.project.state.active if self.state.project else []
+        out["edits"] = {
+            entity: sum(1 for e in edits if e.entity == entity)
+            for entity in ("claims", "exposures", "contract", "layers", "settings")
+        }
+        return out
+
+    # -- grids -------------------------------------------------------------------------------
+
+    def _edited_cells(self, entity: str) -> dict[tuple, dict[str, Any]]:
+        """Cells whose current value differs from the original, keyed by
+        ``ev.cell_identity``: the original value and who changed it last, when."""
+        session = self.state.project
+        if session is None:
+            return {}
+        rs = session.state
+        out: dict[tuple, dict[str, Any]] = {}
+        for e in rs.active:
+            if e.entity != entity or not e.field or e.record_key is None:
+                continue
+            ident = ev.cell_identity(entity, e.record_key, e.field)
+            try:
+                current = ev.current_value(rs, entity, e.record_key, e.field)
+                original = ev.original_value(rs, entity, e.record_key, e.field)
+            except Exception:  # a cell of a superseded dataset
+                continue
+            if current == original:
+                out.pop(ident, None)
+                continue
+            out[ident] = {"original": original, "by": e.user, "at": e.ts, "seq": e.seq}
+        return out
+
+    def grid(self, entity: str, view: str = "by_claim") -> dict[str, Any]:
+        """Rows of the claims or exposures grid with their edited cells.
+
+        Claims ``by_claim``: one row per claim with its latest development values and the
+        development history as ``children``; ``by_row``: one row per development point.
+        """
+        if entity not in ENTITIES:
+            raise ApiError(f"There is no {entity!r} grid.", status=404)
+        if view not in VIEWS:
+            raise ApiError(f"Unknown view {view!r}.")
+        columns = CLAIMS_COLUMNS if entity == "claims" else EXPOSURE_COLUMNS
+        frame = self.state.claims_frame if entity == "claims" else self.state.exposures_frame
+        payload: dict[str, Any] = {
+            "entity": entity,
+            "view": view if entity == "claims" else "by_row",
+            "columns": [c.to_dict() for c in columns],
+            "rows": [],
+            "rev": self.rev,
+            "editable": self.state.project is not None,
+        }
+        if frame is None or frame.empty:
+            return payload
+        edited = self._edited_cells(entity)
+        keys = [c.key for c in columns if c.key in frame.columns]
+        records = frame[keys].to_dict("records")
+
+        def row_of(record: Mapping[str, Any]) -> dict[str, Any]:
+            values = {k: _json(record.get(k)) for k in keys}
+            if entity == "claims":
+                key = f"{values['claim_id']}|{int(values['development_month'])}"
+            else:
+                key = str(values["exposure_id"])
+            marks = {}
+            for column in columns:
+                if not column.editable:
+                    continue
+                hit = edited.get(ev.cell_identity(entity, key, column.key))
+                if hit is not None:
+                    marks[column.key] = hit
+            return {"key": key, "values": values, "edited": marks}
+
+        rows = [row_of(r) for r in records]
+        if entity == "claims" and view == "by_claim":
+            by_claim: dict[str, list[dict[str, Any]]] = {}
+            for row in rows:
+                by_claim.setdefault(str(row["values"]["claim_id"]), []).append(row)
+            grouped = []
+            for claim_rows in by_claim.values():
+                claim_rows.sort(key=lambda r: int(r["values"]["development_month"]))
+                latest = dict(claim_rows[-1])
+                edited_any = {f: m for r in claim_rows for f, m in r["edited"].items()}
+                latest = {**latest, "children": claim_rows, "edited": latest["edited"],
+                          "history_edited": sorted(edited_any)}
+                grouped.append(latest)
+            rows = grouped
+        payload["rows"] = rows
+        return payload
+
+    def changes(self, limit: int = 200) -> list[dict[str, Any]]:
+        session = self.state.project
+        if session is None:
+            return []
+        frame = session.changes_frame()
+        if frame is None or frame.empty:
+            return []
+        records = frame.sort_values("seq", ascending=False).head(limit).to_dict("records")
+        return [{k: _json(v) for k, v in r.items()} for r in records]
+
+    def cell_history(self, entity: str, key: str, field: str) -> dict[str, Any]:
+        session = self._session()
+        frame = session.cell_history(entity, key, field)
+        rows = [] if frame is None else [{k: _json(v) for k, v in r.items()}
+                                         for r in frame.to_dict("records")]
+        rs = session.state
+        try:
+            original = ev.original_value(rs, entity, key, field)
+            current = ev.current_value(rs, entity, key, field)
+        except Exception:
+            original = current = None
+        return {"entity": entity, "key": key, "field": field, "history": rows,
+                "original": _json(original), "current": _json(current)}
+
+
+def apply_json(fn: Callable[..., Any], body: Mapping[str, Any], names: Iterable[str]) -> Any:
+    """Call ``fn`` with the named fields of a request body (missing ones left out)."""
+    return fn(**{name: body[name] for name in names if name in body})

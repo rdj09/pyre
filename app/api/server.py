@@ -1,0 +1,302 @@
+"""Tornado handlers for the local API and the built front end.
+
+The desktop launcher passes ``routes(api)`` to ``pn.serve`` as ``extra_patterns``, so one
+server on 127.0.0.1 carries the new front end at ``/``, its API at ``/api/...`` and the
+classic Panel workbench at ``/classic``. Everything runs on the server's IOLoop thread, so
+the ``WorkbenchApi`` (and the ``WorkbenchState`` it wraps) is never used from two threads.
+
+Requests are only accepted for this machine: the ``Host`` header must be 127.0.0.1 or
+localhost (a web page elsewhere cannot rebind its name to this port), and every command
+(POST) needs the ``X-Freyja`` header and a JSON body, which a page on another origin
+cannot send without a CORS preflight this server never answers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import mimetypes
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from tornado import web
+from tornado.ioloop import IOLoop, PeriodicCallback
+
+from app.api.service import ApiError, WorkbenchApi
+
+log = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+TICK_MS = 50  # how often background simulation progress is folded in
+LONG_POLL_SECONDS = 25.0
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+CSRF_HEADER = "X-Freyja"
+
+
+class Hub:
+    """The API plus what the handlers share: change notification for long polls and the
+    periodic tick that folds in simulation progress."""
+
+    def __init__(self, api: WorkbenchApi) -> None:
+        self.api = api
+        self._changed: Optional[asyncio.Event] = None
+        self._tick: Optional[PeriodicCallback] = None
+
+    @property
+    def changed(self) -> asyncio.Event:
+        if self._changed is None:
+            self._changed = asyncio.Event()
+        return self._changed
+
+    def notify(self) -> None:
+        event, self._changed = self.changed, asyncio.Event()
+        event.set()
+
+    def start(self) -> None:
+        """Start ticking (call on the server's IOLoop)."""
+        if self._tick is None:
+            self._tick = PeriodicCallback(self.tick, TICK_MS)
+            self._tick.start()
+
+    def stop(self) -> None:
+        if self._tick is not None:
+            self._tick.stop()
+            self._tick = None
+
+    def tick(self) -> None:
+        if self.api.tick():
+            self.notify()
+
+    async def wait_for(self, after: int, timeout: float) -> None:
+        """Return once ``api.rev`` is past ``after``, or after ``timeout`` seconds."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while self.api.rev <= after:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self.changed.wait(), remaining)
+            except asyncio.TimeoutError:
+                return
+
+
+class BaseHandler(web.RequestHandler):
+    hub: Hub
+
+    def initialize(self, hub: Hub) -> None:
+        self.hub = hub
+
+    @property
+    def api(self) -> WorkbenchApi:
+        return self.hub.api
+
+    def prepare(self) -> None:
+        host = (self.request.host_name or "").lower()
+        if host not in LOCAL_HOSTS:
+            raise web.HTTPError(403, "local requests only")
+        if self.request.method == "POST":
+            if self.request.headers.get(CSRF_HEADER) != "1":
+                raise web.HTTPError(403, "missing header")
+            content_type = self.request.headers.get("Content-Type", "")
+            if self.request.body and not content_type.startswith("application/json"):
+                raise web.HTTPError(415, "JSON only")
+
+    def set_default_headers(self) -> None:
+        self.set_header("Cache-Control", "no-store")
+        self.set_header("X-Content-Type-Options", "nosniff")
+
+    def body(self) -> dict[str, Any]:
+        if not self.request.body:
+            return {}
+        try:
+            data = json.loads(self.request.body)
+        except ValueError as exc:
+            raise web.HTTPError(400, "invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise web.HTTPError(400, "expected a JSON object")
+        return data
+
+    def reply(self, payload: Any, status: int = 200) -> None:
+        self.set_status(status)
+        self.set_header("Content-Type", "application/json; charset=utf-8")
+        self.finish(json.dumps(payload, allow_nan=False, default=str))
+
+    def run(self, fn: Callable[[], Any]) -> None:
+        """Answer with ``fn()``; an ``ApiError`` becomes its status and message. A command
+        that changed anything wakes the long polls."""
+        rev = self.api.rev
+        try:
+            payload = fn()
+        except ApiError as exc:
+            self.reply(exc.to_dict(), exc.status)
+            return
+        except Exception:
+            log.exception("API request failed: %s %s", self.request.method, self.request.uri)
+            self.reply({"error": "Something went wrong. The details are in the log."}, 500)
+            return
+        finally:
+            if self.api.rev != rev:
+                self.hub.notify()
+        self.reply(payload)
+
+
+class StateHandler(BaseHandler):
+    """``GET /api/state?after=N``: the snapshot, once ``rev`` is past ``N`` (long poll)."""
+
+    async def get(self) -> None:
+        after = self.get_argument("after", None)
+        if after is not None:
+            try:
+                await self.hub.wait_for(int(after), LONG_POLL_SECONDS)
+            except ValueError as exc:
+                raise web.HTTPError(400, "after must be a number") from exc
+        if self.request.connection.stream.closed():  # the page went away
+            return
+        self.run(self.api.snapshot)
+
+
+class RecentHandler(BaseHandler):
+    def get(self) -> None:
+        self.run(self.api.recent_projects)
+
+
+class ProjectHandler(BaseHandler):
+    """``POST /api/projects/<create|open|demo|close>``."""
+
+    def post(self, action: str) -> None:
+        body = self.body()
+        actions: dict[str, Callable[[], Any]] = {
+            "create": lambda: self.api.create_project(str(body.get("name") or ""),
+                                                      body.get("folder") or None),
+            "open": lambda: self.api.open_project(str(body.get("path") or ""),
+                                                  bool(body.get("force"))),
+            "demo": lambda: self.api.open_demo(body.get("folder") or None),
+            "close": self.api.close_project,
+        }
+        if action not in actions:
+            raise web.HTTPError(404)
+        self.run(actions[action])
+
+
+class GridHandler(BaseHandler):
+    def get(self, entity: str) -> None:
+        view = self.get_argument("view", "by_claim")
+        self.run(lambda: self.api.grid(entity, view))
+
+
+class CellHandler(BaseHandler):
+    """``POST /api/cell`` (edit) and ``POST /api/cell/revert``; ``GET /api/cell/history``."""
+
+    def post(self, action: str = "") -> None:
+        body = self.body()
+        for name in ("entity", "key", "field"):
+            if not isinstance(body.get(name), str):
+                self.reply({"error": f"{name} is required"}, 400)
+                return
+        if action == "":
+            if "value" not in body:
+                self.reply({"error": "value is required"}, 400)
+                return
+            self.run(lambda: self.api.set_cell(body["entity"], body["key"], body["field"],
+                                               body["value"]))
+        elif action == "revert":
+            self.run(lambda: self.api.revert_cell(body["entity"], body["key"], body["field"]))
+        else:
+            raise web.HTTPError(404)
+
+    def get(self, action: str = "") -> None:
+        if action != "history":
+            raise web.HTTPError(404)
+        entity, key, field = (self.get_argument(n) for n in ("entity", "key", "field"))
+        self.run(lambda: self.api.cell_history(entity, key, field))
+
+
+class CommandHandler(BaseHandler):
+    """``POST /api/<undo|redo|recalculate|revert-all>``."""
+
+    def post(self, action: str) -> None:
+        body = self.body()
+        actions: dict[str, Callable[[], Any]] = {
+            "undo": self.api.undo,
+            "redo": self.api.redo,
+            "recalculate": self.api.recalculate,
+            "revert-all": lambda: self.api.revert_all(body.get("entity") or None),
+        }
+        if action not in actions:
+            raise web.HTTPError(404)
+        self.run(actions[action])
+
+
+class ChangesHandler(BaseHandler):
+    def get(self) -> None:
+        try:
+            limit = max(1, min(2000, int(self.get_argument("limit", "200"))))
+        except ValueError as exc:
+            raise web.HTTPError(400, "limit must be a number") from exc
+        self.run(lambda: self.api.changes(limit))
+
+
+class FrontEndHandler(BaseHandler):
+    """The built front end (``app/static``): files by path, ``index.html`` for the rest
+    (the app's own routes), and a plain page when it has not been built."""
+
+    def get(self, path: str = "") -> None:
+        root = STATIC_DIR.resolve()
+        target = (root / path).resolve() if path else root / "index.html"
+        if root not in target.parents and target != root / "index.html":
+            raise web.HTTPError(404)
+        if not target.is_file():
+            if "." in Path(path).name:  # a missing asset, not an app route
+                raise web.HTTPError(404)
+            target = root / "index.html"
+        if not target.is_file():
+            self.set_status(503)
+            self.set_header("Content-Type", "text/html; charset=utf-8")
+            self.finish(
+                "<!doctype html><title>Freyja</title><p>The new workbench has not been "
+                "built. Run <code>npm run build</code> in <code>ui/</code>, or open the "
+                '<a href="/classic">classic workbench</a>.</p>'
+            )
+            return
+        content_type, _ = mimetypes.guess_type(target.name)
+        self.set_header("Content-Type", content_type or "application/octet-stream")
+        if target.name != "index.html":  # hashed file names: safe to cache
+            self.set_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.finish(target.read_bytes())
+
+
+def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
+    """URL patterns for ``pn.serve(extra_patterns=...)`` (or a plain ``tornado`` app)."""
+    kw = {"hub": hub}
+    return [
+        (r"/api/state", StateHandler, kw),
+        (r"/api/projects/recent", RecentHandler, kw),
+        (r"/api/projects/(create|open|demo|close)", ProjectHandler, kw),
+        (r"/api/grid/([a-z]+)", GridHandler, kw),
+        (r"/api/cell/?", CellHandler, kw),
+        (r"/api/cell/(revert|history)", CellHandler, kw),
+        (r"/api/(undo|redo|recalculate|revert-all)", CommandHandler, kw),
+        (r"/api/changes", ChangesHandler, kw),
+        (r"/", FrontEndHandler, kw),
+        (r"/(ui/.+|favicon\.svg)", FrontEndHandler, kw),
+        (r"/(start|overview|claims|exposures|changes)/?", _AppRouteHandler, kw),
+    ]
+
+
+class _AppRouteHandler(FrontEndHandler):
+    def get(self, path: str = "") -> None:
+        super().get("")
+
+
+def make_app(hub: Hub, **settings: Any) -> web.Application:
+    """A standalone Tornado application (tests, or serving without Panel)."""
+    return web.Application(routes(hub), **settings)
+
+
+def start_hub(api: WorkbenchApi, loop: Optional[IOLoop] = None) -> Hub:
+    """A ``Hub`` ticking on ``loop`` (default: the current one)."""
+    hub = Hub(api)
+    (loop or IOLoop.current()).add_callback(hub.start)
+    return hub
