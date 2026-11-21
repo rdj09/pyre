@@ -283,7 +283,9 @@ def build_classic_app(state: WorkbenchState) -> pn.template.BootstrapTemplate:
     """
     session_safe_watchers(state.calc)
     template = branded_template(build_workbench(state))
-    template.header.insert(0, pn.pane.HTML(NEW_UI_LINK, margin=(0, 12, 0, 0)))
+    header = template.header
+    assert header is not None  # branded_template always has one
+    header.insert(0, pn.pane.HTML(NEW_UI_LINK, margin=(0, 12, 0, 0)))
     return template
 
 

@@ -353,11 +353,11 @@ YEAR_COLUMNS = (
     ("a_priori", "A priori", "percent", "a_priori_by_year"),
     ("weight", "Weight", "number", "weights"),
     ("manual_dev", "Manual factor", "number", "manual_dev"),
-    ("in_cape_cod_elr", "In the Cape Cod ELR", "bool", "cape_cod_excluded_years"),
-    ("in_weighted_burn_cost", "In the weighted burn cost", "bool", "weighted_excluded_years"),
+    ("in_cape_cod_elr", "In Cape Cod ELR", "bool", "cape_cod_excluded_years"),
+    ("in_weighted_burn_cost", "In weighted", "bool", "weighted_excluded_years"),
 )
 YEAR_RESULTS = (
-    ("latest_incurred_after_terms", "Reported, after terms", "amount"),
+    ("latest_incurred_after_terms", "Reported after terms", "amount"),
     ("dev_factor", "Factor to ultimate", "factor"),
     ("ultimate", "Ultimate", "amount"),
     ("burn_cost", "Burn cost", "percent"),

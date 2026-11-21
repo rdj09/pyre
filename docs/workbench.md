@@ -26,7 +26,7 @@ at `./assets`. `run_app.py` passes this to `pn.serve()` directly; the
 with `ModuleNotFoundError: No module named 'app'`. Running `panel serve` by
 hand needs the same: `PYTHONPATH=. panel serve app/main.py --static-dirs assets=app/assets`.
 
-## The new workbench (redesign, first slice)
+## The new workbench
 
 The desktop app opens the redesigned workbench: a front end in `ui/` (React and
 TypeScript, built into `app/static/`) over a local JSON API (`app/api/`). It keeps the
@@ -34,35 +34,78 @@ Freyja brand and replaces the numbered tabs with one window:
 
 - a Navy **top bar**: project switcher, "Working copy" or the version it is based on, the
   number of edits in effect, Undo and Redo (they name the change), the calculation status
-  and search (**Ctrl+K**);
-- a **rail** grouped Overview, Inputs, Analysis and Review;
+  and search (**Ctrl+K**: screens, actions, claims and exposures);
+- a **rail** grouped Overview, Inputs, Analysis and Review, with edit counts and a dot on
+  a model that is updating;
 - a **pricing summary** above every screen: each layer's ceded incurred, loss ratio,
   burn cost, exposure rating cost, simulated loss cost, required premium and rate on
   line, each marked while it is updating;
-- an **inspector** for the selected cell: its current and original value, every change
-  to it, and Revert;
+- a **side panel** with two tabs: **Notes** (this screen's note section, in Markdown,
+  saved as you type, kept with every version and in the report) and **History** (the
+  selected cell or field: its current and original value, every change to it, Revert);
 - a **status bar**: saved to the project, offline, pyRE version.
 
-Screens in this slice: **Start** (recent projects, new project, open a folder, the demo
-project), **Overview** (contract, the layer tower drawn to scale with each layer's
-figures, data health, recent changes), **Claims** and **Exposures** (a fast editable
-grid: edited cells carry a gold tint *and* a corner marker, hovering shows the original
-and who changed it; claims one row per claim with expandable development, or one row
-per development point) and **Changes**. The other screens open the **classic
-workbench** at `/classic` on the same project; its header links back.
+### Screens
 
-Keyboard: arrows, Enter or F2 to edit, Tab, Esc in the grid; Ctrl+Z / Ctrl+Shift+Z to
-undo and redo; F9 to recalculate; Ctrl+1 to Ctrl+4 for Overview, Claims, Exposures and
-Changes; **?** lists them all. Light, dark or system theme, amounts in full, thousands
-or millions, and comfortable or compact rows are in the display menu.
+- **Start**: recent projects, a new project, open a folder, the demo project.
+- **Overview**: the contract, the layer tower drawn to scale with each layer's figures,
+  data health and recent changes.
+- **Claims** and **Exposures**: a fast editable grid. Edited cells carry a gold tint
+  *and* a corner marker; hovering shows the original and who changed it. Claims show one
+  row per claim with expandable development, or one row per development point, and a
+  **Charts** view (incurred and paid triangles, claims by year, the largest claims, paid
+  against incurred, status). **Ctrl+V** pastes a block copied from Excel at the selected
+  cell: it is checked whole (refused whole, with the first problem named, if any cell
+  cannot be read or edited) and saved as **one** change, so one Undo takes it back.
+- **Contract and layers**: every field edits in place and saves on Enter or on leaving
+  it, as one undoable change, with the edit marker and Revert. A layer shows only the
+  terms its type uses (a quota share has a cession and no attachment; a surplus share a
+  retained line, surplus limit and sum insured; a stop loss its annual attachment and
+  limit) and says which it ignores. The number of reinstatements and their rates save
+  together as one change. Values the engine would accept but that cannot be right (a
+  negative limit, a line above 100%) are refused under the field; the screen warns about
+  an excess-of-loss limit of 0 (it cedes nothing), a surplus share without a sum
+  insured, and gaps or overlaps in the tower. Add a layer (it starts on top of the
+  highest), remove one, restore a removed one; all undoable.
+- **Experience**, **Burn cost**, **Frequency and severity**, **Exposure rating** and
+  **Simulation**: each model's settings in plain terms (with units, help, and why a
+  setting does not apply), its headline figures, the run's notes, its output tables and
+  its charts. A setting saves on its own as an undoable change and the model
+  recalculates; a setting that differs from its default is marked, with Reset. The burn
+  cost's **per-year table** sets each year's method, a priori, weight, manual factor and
+  whether it is in the Cape Cod ELR and the weighted burn cost, beside the year's
+  results. While a model updates, its last results stay on screen, dimmed; the
+  simulation shows its progress and running estimates.
+- **Changes**: every change, newest first, in words.
+- **Versions**: save the working copy under a name (optionally final) at once; a model
+  still simulating is filled in when it finishes. Each saved version shows its headline
+  figures, what it was based on and its edits; Restore it (undoable), Copy it, Compare
+  it with the working copy, or mark it final. Nothing is ever deleted.
+- **Compare**: any two of the data as loaded, the working copy and the saved versions:
+  every model's headline figures with the change, the data, the contract and layer
+  terms, ceded incurred by layer and year, and which notes differ.
+- **Report**: the pricing report as it downloads, as HTML or Excel. While the simulation
+  runs it holds the years simulated so far and says it is provisional.
+
+Every chart has a table view, a legend when it has two or more series, and a readout on
+hover that keyboard focus also opens. Chart colours come from a palette checked for
+colour-vision separation in both themes (`CHART_PALETTE` in `app/brand_tokens.py`).
+
+Keyboard: arrows, Enter or F2 to edit, Tab, Esc in the grid and in every field (Esc never
+saves); Ctrl+Z / Ctrl+Shift+Z to undo and redo; F9 to recalculate; Ctrl+1 to Ctrl+9 for
+the screens in the rail's order up to Simulation, Ctrl+0 for Changes; **?** lists them
+all. Light, dark or system theme, amounts in full, thousands or millions, and
+comfortable or compact rows are in the display menu.
 
 How it is served: `python -m desktop` starts one server on `127.0.0.1` with the new
 front end at `/`, its API at `/api/...` and the classic Panel workbench at `/classic`,
-all over one shared `WorkbenchState`. `python -m desktop --classic` serves the classic
-workbench alone, as before. The API answers only requests addressed to this machine,
-and every command needs the `X-Freyja` header and a JSON body. Developing the front end
-is described in `ui/README.md`; the built bundle is committed, so Node.js is only needed
-to change it.
+all over one shared `WorkbenchState`; the classic workbench stays one link away at the
+foot of the rail. `python -m desktop --classic` serves the classic workbench alone, as
+before. The API answers only requests addressed to this machine, every command needs
+the `X-Freyja` header and a JSON body, and the report preview runs sandboxed with a
+content security policy that lets nothing in it run or load. Developing the front end is
+described in `ui/README.md`; the built bundle is committed, so Node.js is only needed to
+change it.
 
 ## Desktop app
 

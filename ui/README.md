@@ -34,11 +34,11 @@ and the test recomputes it.
 | Path | What it is |
 |---|---|
 | `src/lib/api.ts` | Types and calls for the local API (`app/api/server.py`). Every command sends `X-Freyja: 1` and JSON. |
-| `src/lib/store.tsx` | The latest snapshot (long-polled from `/api/state?after=rev`), preferences (theme, amounts, row density), toasts, the selected cell. |
-| `src/lib/router.tsx` | A small history router: `/start`, `/overview`, `/claims`, `/exposures`, `/changes`. |
-| `src/lib/format.ts` | en-GB formatting (tabular figures in CSS) and parsing of what users type (`250k`, `1.2m`, `01/03/2022`). |
-| `src/components/` | App shell (`TopBar`, `Rail`, `PricingSummary`, `Inspector`, `StatusBar`), `DataGrid`, `LayerTower`, `CommandPalette`, `ShortcutsDialog`, `Toasts`, `Popover`. |
-| `src/screens/` | `Start`, `Overview`, `DataScreen` (claims and exposures), `Changes`. |
+| `src/lib/store.tsx` | The latest snapshot (long-polled from `/api/state?after=rev`), preferences (theme, amounts, row density), toasts, the selected cell, the side panel's tab. |
+| `src/lib/router.tsx` | A small history router; `SCREENS` lists every screen in the rail's order (the server's `APP_ROUTES` serves the same paths). |
+| `src/lib/format.ts` | en-GB formatting (tabular figures in CSS) and parsing of what users type (`250k`, `1.2m`, `01/03/2022`) and paste (Excel's tab-separated blocks). |
+| `src/components/` | App shell (`TopBar`, `Rail`, `PricingSummary`, `Inspector` with Notes and History, `StatusBar`), `DataGrid`, `Field` (a form field that saves itself), `Chart` (the chart kit), `LayerTower`, `CommandPalette`, `ShortcutsDialog`, `Toasts`, `Popover`. |
+| `src/screens/` | `Start`, `Overview`, `DataScreen` (claims and exposures), `Contract`, `ModelScreen` (the five models), `Changes`, `Versions`, `Compare`, `Report`. |
 | `src/styles/tokens.css` | Generated design tokens. **Do not edit**: change `app/brand_tokens.py` and run `python scripts/build_tokens.py`. |
 | `src/styles/base.css`, `app.css` | Global base (fonts from `/assets/fonts`) and component styles, using tokens only. |
 
@@ -52,4 +52,15 @@ and the test recomputes it.
 - **Montserrat only**, self-hosted from `app/assets/fonts` (the woff2 keep `tnum`).
 - **Nothing from the internet**: no CDN, no web fonts, no external URLs (tested).
 - **The legal line** in `src/lib/brand.ts` is `app/theme.py`'s, word for word (tested).
-- Screens not rebuilt yet link to `/classic`, which opens the same project.
+- **Fields save themselves** with the grid's contract: Enter or leaving saves, Esc
+  never saves, a value that cannot be read is refused under the field and nothing is
+  sent. A field read from a text box keeps the same text when focused (no reformatting
+  under the cursor).
+- **Charts** are drawn from `app/api/charts.py` specs with `src/components/Chart.tsx`:
+  `--fx-chart-1..6` in series order (never by rank), one y-axis, hairline grid, 2px
+  lines, columns at most 24px with a 4px rounded end, a legend for two or more series,
+  a hover readout that keyboard focus also opens, and a table view of every chart. The
+  palette is validated for colour-vision separation in both themes; re-run the check
+  (see `CHART_PALETTE` in `app/brand_tokens.py`) before changing it.
+- **The classic workbench** (`/classic`) is one link away at the foot of the rail and
+  opens the same project.

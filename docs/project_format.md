@@ -61,13 +61,22 @@ committed before the workbench shows it.
 | `kind` | Meaning | Fields used |
 |---|---|---|
 | `load_dataset` | Make `dataset_id` the entity's active original. Earlier edits of that entity become `superseded`. | `entity`, `dataset_id`, `old_value` (previous dataset), `new_value` (`source`, `sha256`) |
-| `set` | Set one cell (see *Record keys* below). | `entity`, `record_key`, `field`, `old_value`, `new_value`, `dataset_id` (the original it edits) |
+| `set` | Set one cell (see *Record keys* below). `target_seq` is NULL, or names the first `set` of a *group* (below). | `entity`, `record_key`, `field`, `old_value`, `new_value`, `dataset_id` (the original it edits), `target_seq` |
 | `add_layer` / `remove_layer` | Add (`new_value` = layer dict) or remove (`old_value` = layer dict) a layer; `field` is `__added__` / `__removed__`. | `record_key` = layer id |
 | `setting` | Change one model assumption. | `entity` = `settings`, `record_key` = model key, `field`, `old_value`, `new_value` |
 | `revert_cell` | Set one cell back to its original value (deactivates that cell's edits). | as `set`; `old_value` = value before, `new_value` = original |
 | `revert_all` | Deactivate every active edit (of `entity`, or all when NULL — model settings included). | `entity` |
 | `restore_version` | Reset the working state to version `version_id`'s state (`target_seq` = its `event_cursor`; 0 = empty). | `target_seq`, `version_id`, `new_value` (label) |
 | `undo` / `redo` | Undo the latest change / redo the latest undone change (`target_seq` names it). | `target_seq` |
+
+**Groups.** Several `set` events can make one change -- a block pasted from Excel, or a
+layer's number of reinstatements with their rates. The first is an ordinary `set` (its
+`target_seq` NULL); each of the others names the first in `target_seq` and directly
+follows it (or another member of the same group) in `seq` order. Undo, redo, replay and
+a cell's history treat the group as one change; anything else is a `ReplayError`. A
+workbench from before groups existed reads each member as its own change, and refuses a
+project in which a group was undone or redone (that `undo` names the first member, not the
+last change it knows).
 
 **Record keys.** Claims cells are keyed by claim id and development month joined with a
 vertical bar, e.g. `CLM001|12`; a claim-level column (dates, limit, status, ...) applies to
@@ -81,7 +90,8 @@ Current data = **active originals + active edits**, computed by the pure functio
 `app.project.events.replay(datasets, events)` — linear undo, like a text editor:
 
 1. Walk the events in `seq` order keeping an undo stack and a redo stack. Every kind except
-   `undo`/`redo` is a *change*: it is pushed on the undo stack and clears the redo stack.
+   `undo`/`redo` is a *change* (a group of `set` events is one): it is pushed on the undo
+   stack and clears the redo stack.
    `undo` moves the top of the undo stack to the redo stack; `redo` moves it back.
 2. Apply the undo stack's changes in order: edits (`set`, `add_layer`, `remove_layer`,
    `setting`) become active; `load_dataset` swaps the entity's original and supersedes its

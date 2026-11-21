@@ -228,3 +228,84 @@ class TestContractEditor(unittest.TestCase):
         self.page.get_by_role("button", name="Undo layer 1 reinstatements, reinstatement rates"
                               ).wait_for(timeout=5000)
         self.assertEqual(self.errors, [])
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestModelsAndReview(unittest.TestCase):
+    """A model setting saves and recalculates; a version is saved, compared and restored;
+    the report previews; a note is written and kept."""
+
+    page: ClassVar["Page"]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(workbench_sandbox())
+        server = launcher.start_server()
+        stack.callback(server.stop)
+        cls.url = server.url
+        p = stack.enter_context(sync_playwright())
+        browser = _launch(p)
+        stack.callback(browser.close)
+        cls.page = browser.new_page(viewport={"width": 1600, "height": 960})
+        cls.errors: list[str] = []
+        cls.page.on("pageerror", lambda e: cls.errors.append(str(e)))
+        cls.page.goto(server.url + "start")
+        cls.page.get_by_role("button", name="Open the demo project").click()
+        cls.page.wait_for_url("**/overview")
+        cls.page.locator(".overview").wait_for()
+
+    def test_1_every_model_screen_draws_its_charts(self):
+        for route, title in (("experience", "Experience"), ("burn-cost", "Burn cost"),
+                             ("freq-sev", "Frequency and severity"),
+                             ("exposure-rating", "Exposure rating"), ("simulation", "Simulation")):
+            self.page.goto(self.url + route)
+            self.page.get_by_role("heading", name=title, exact=True).wait_for(timeout=15000)
+            self.page.locator(".chart").first.wait_for(timeout=15000)
+            self.assertGreater(self.page.locator(".chart svg, .chart table").count(), 0, route)
+        self.assertEqual(self.errors, [])
+
+    def test_2_a_setting_saves_and_the_model_follows(self):
+        self.page.goto(self.url + "burn-cost")
+        trend = self.page.get_by_role("textbox", name="Claim trend a year", exact=True)
+        trend.wait_for(timeout=15000)
+        before = self.page.locator(".stat__value").first.inner_text()
+        trend.click()
+        trend.press("Control+a")
+        trend.type("10")
+        trend.press("Enter")
+        self.page.get_by_text("Default 0%.").wait_for(timeout=10000)
+        self.page.wait_for_function(
+            f"document.querySelector('.stat__value').innerText !== {before!r}", timeout=20000)
+
+    def test_3_save_compare_restore(self):
+        self.page.goto(self.url + "versions")
+        self.page.get_by_label("Name").fill("Trended")
+        self.page.get_by_role("button", name="Save version").click()
+        self.page.get_by_role("heading", name="Trended").wait_for(timeout=10000)
+        self.page.get_by_role("button", name="Compare with the working copy").click()
+        self.page.wait_for_url("**/compare?a=1&b=current")
+        self.page.get_by_role("columnheader", name="#1 Trended").first.wait_for(timeout=10000)
+        self.page.goto(self.url + "versions")
+        self.page.get_by_role("button", name="Restore").click()
+        self.page.get_by_text("Restored version #1, Trended.").wait_for(timeout=10000)
+
+    def test_4_report_previews(self):
+        self.page.goto(self.url + "report")
+        frame = self.page.frame_locator("iframe.report-frame")
+        frame.get_by_text("Contract and layers").first.wait_for(timeout=20000)
+        link = self.page.get_by_role("link", name="Download HTML")
+        self.assertIn("/api/report/download?format=html", link.get_attribute("href") or "")
+
+    def test_5_a_note_is_kept(self):
+        self.page.goto(self.url + "simulation")
+        self.page.get_by_role("button", name="Notes").click()
+        box = self.page.get_by_role("textbox", name="Aggregate / simulation note")
+        box.fill("Seed fixed at the default.")
+        self.page.get_by_text("Saved,").wait_for(timeout=10000)
+        self.page.reload()
+        self.page.get_by_role("button", name="Notes").click()
+        self.assertEqual(self.page.get_by_role("textbox", name="Aggregate / simulation note")
+                         .input_value(), "Seed fixed at the default.")
+        self.assertEqual(self.errors, [])

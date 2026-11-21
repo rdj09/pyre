@@ -86,3 +86,46 @@ class TestGeneratedFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _oklch(hex_colour: str) -> tuple[float, float]:
+    """OKLCH lightness and chroma of an sRGB hex colour (Ottosson's OKLab)."""
+    import math
+
+    def linear(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(int(hex_colour[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    lms = [math.copysign(abs(v) ** (1 / 3), v) for v in (
+        0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b,
+        0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b,
+        0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)]
+    lightness = 0.2104542553 * lms[0] + 0.7936177850 * lms[1] - 0.0040720468 * lms[2]
+    a = 1.9779984951 * lms[0] - 2.4285922050 * lms[1] + 0.4505937099 * lms[2]
+    b2 = 0.0259040371 * lms[0] + 0.7827717662 * lms[1] - 0.8086757660 * lms[2]
+    return lightness, math.hypot(a, b2)
+
+
+class TestChartPalette(unittest.TestCase):
+    """The new front end's chart palette stays inside the data-viz checks' lightness band
+    and chroma floor in both themes (the full check, with colour-vision separation, is the
+    dataviz skill's validate_palette.js -- run it before changing the palette)."""
+
+    def test_band_and_chroma(self):
+        for colours, (low, high) in ((bt.CHART_PALETTE, (0.43, 0.77)),
+                                     (bt.CHART_PALETTE_DARK, (0.48, 0.67))):
+            self.assertEqual(len(set(colours)), 6)
+            for colour in colours:
+                lightness, chroma = _oklch(colour)
+                self.assertTrue(low <= lightness <= high, (colour, lightness))
+                self.assertGreaterEqual(chroma, 0.10, colour)
+
+    def test_dark_steps_read_on_the_dark_surface(self):
+        surface = bt.THEMES["dark"]["surface"]
+        for colour in bt.CHART_PALETTE_DARK:
+            self.assertGreaterEqual(bt.contrast(colour, surface), 3.0, colour)
+
+    def test_tokens_carry_it(self):
+        css = bt.tokens_css()
+        for i, colour in enumerate(bt.CHART_PALETTE, 1):
+            self.assertIn(f"--fx-chart-{i}: {colour};", css)
