@@ -34,6 +34,7 @@ export interface Layer {
 export interface ProjectInfo {
   name: string;
   path: string;
+  cursor: number;
   edits: number;
   can_undo: boolean;
   can_redo: boolean;
@@ -82,6 +83,7 @@ export interface Snapshot {
     } | null;
     exposures: { count: number; years: number[]; value: number } | null;
     edits: Record<string, number>;
+    keys: Record<string, string | null>;
   };
   ready: boolean;
   calc: {
@@ -126,8 +128,31 @@ export interface Grid {
   view: "by_claim" | "by_row";
   columns: Column[];
   rows: GridRow[];
-  rev: number;
+  data_key: string | null;
   editable: boolean;
+}
+
+interface RawRow {
+  key: string;
+  v: unknown[];
+  edited: Record<string, EditMark>;
+  children?: RawRow[];
+  history_edited?: string[];
+}
+
+/** The API sends rows as value arrays in column order (compact); the grid reads them by
+ * column key. */
+function expand(raw: Omit<Grid, "rows"> & { rows: RawRow[] }): Grid {
+  const keys = raw.columns.map((c) => c.key);
+  const row = (r: RawRow): GridRow => {
+    const values: Record<string, unknown> = {};
+    keys.forEach((k, i) => { values[k] = r.v[i]; });
+    return {
+      key: r.key, values, edited: r.edited, history_edited: r.history_edited,
+      children: r.children?.map(row),
+    };
+  };
+  return { ...raw, rows: raw.rows.map(row) };
 }
 
 export interface Change {
@@ -216,8 +241,9 @@ export const api = {
     request<Snapshot>("POST", "/api/projects/open", { path, force }),
   openDemo: () => request<Snapshot>("POST", "/api/projects/demo"),
   closeProject: () => request<Snapshot>("POST", "/api/projects/close"),
-  grid: (entity: string, view: string) =>
-    request<Grid>("GET", `/api/grid/${entity}?view=${view}`),
+  grid: async (entity: string, view: string) =>
+    expand(await request<Omit<Grid, "rows"> & { rows: RawRow[] }>("GET",
+      `/api/grid/${entity}?view=${view}`)),
   setCell: (entity: string, key: string, field: string, value: unknown) =>
     request<{ changed: boolean; state: Snapshot }>("POST", "/api/cell",
       { entity, key, field, value }),

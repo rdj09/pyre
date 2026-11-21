@@ -36,13 +36,13 @@ export function Changes() {
   const store = useStore();
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
-  const rev = store.snapshot?.rev;
+  const cursor = store.snapshot?.project?.cursor;
 
   useEffect(() => {
     let live = true;
     api.changes(1000).then((c) => live && setChanges(c)).catch(() => live && setChanges([]));
     return () => { live = false; };
-  }, [rev]);
+  }, [cursor]);
 
   const shown = useMemo(() => (changes ?? []).filter((c) => {
     if (filter === "active") return c.status === "active";

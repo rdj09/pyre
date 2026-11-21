@@ -4,8 +4,25 @@
 import { RotateCcw, Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DataGrid, type CellTarget, type DataGridHandle } from "../components/DataGrid";
-import { api, ApiError, type Grid } from "../lib/api";
+import { api, ApiError, type Grid, type GridRow } from "../lib/api";
 import { useStore } from "../lib/store";
+
+/** ``grid`` with ``field`` set to ``value`` on row ``key`` (on every row of the claim for a
+ * claim-level field), marked as edited. */
+export function patchGrid(grid: Grid, key: string, field: string, value: unknown): Grid {
+  const column = grid.columns.find((c) => c.key === field);
+  const claim = key.split("|")[0];
+  const hit = (row: GridRow) => row.key === key ||
+    (column?.level === "claim" && String(row.values.claim_id) === claim);
+  const patch = (row: GridRow): GridRow => {
+    const children = row.children?.map(patch);
+    if (!hit(row)) return children ? { ...row, children } : row;
+    const mark = row.edited[field] ?? { original: row.values[field], by: "you", at: new Date().toISOString(), seq: -1 };
+    return { ...row, values: { ...row.values, [field]: value }, edited: { ...row.edited, [field]: mark },
+      ...(children ? { children } : {}) };
+  };
+  return { ...grid, rows: grid.rows.map(patch) };
+}
 
 interface Props {
   entity: "claims" | "exposures";
@@ -21,7 +38,7 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
   const [filter, setFilter] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const gridRef = useRef<DataGridHandle>(null);
-  const rev = snapshot?.rev ?? 0;
+  const dataKey = snapshot?.data.keys?.[entity] ?? null;
   const title = entity === "claims" ? "Claims" : "Exposures";
 
   useEffect(() => {
@@ -30,7 +47,7 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
       .then((g) => { if (live) { setGrid(g); setLoadError(null); } })
       .catch((e) => live && setLoadError(e instanceof ApiError ? e.message : String(e)));
     return () => { live = false; };
-  }, [entity, view, rev]);
+  }, [entity, view, dataKey]);
 
   useEffect(() => {
     store.select(null);
@@ -47,6 +64,8 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
   const onEdit = useCallback(async (key: string, field: string, value: unknown) => {
     try {
       const result = await api.setCell(entity, key, field, value);
+      // Show the saved value at once; the re-fetched grid (its data key moved) follows.
+      setGrid((current) => current && patchGrid(current, key, field, value));
       store.accept(result.state);
       return null;
     } catch (e) {

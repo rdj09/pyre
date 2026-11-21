@@ -23,10 +23,10 @@ export function Inspector() {
   const store = useStore();
   const { snapshot, selected, inspectorOpen, setInspectorOpen } = store;
   const [history, setHistory] = useState<CellHistory | null>(null);
-  const rev = snapshot?.rev;
+  const cursor = snapshot?.project?.cursor;
 
   useEffect(() => {
-    if (!selected || !snapshot?.project) {
+    if (!selected || cursor === undefined) {
       setHistory(null);
       return;
     }
@@ -35,7 +35,7 @@ export function Inspector() {
       .then((h) => live && setHistory(h))
       .catch(() => live && setHistory(null));
     return () => { live = false; };
-  }, [selected, rev, snapshot?.project]);
+  }, [selected, cursor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!snapshot?.project) return null;
 

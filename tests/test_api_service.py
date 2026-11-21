@@ -192,7 +192,9 @@ class TestEditing(ApiTestCase):
         rows = self.api.grid("claims", "by_claim")["rows"]
         self.assertEqual([r["key"] for r in rows], ["CLM001|24", "CLM002|12", "CLM003|12"])
         first = rows[0]
-        self.assertEqual(first["values"]["development_month"], 24)
+        grid = self.api.grid("claims", "by_claim")
+        month = [c["key"] for c in grid["columns"]].index("development_month")
+        self.assertEqual(first["v"][month], 24)
         self.assertEqual([c["key"] for c in first["children"]], ["CLM001|12", "CLM001|24"])
         self.assertEqual(first["history_edited"], ["cumulative_paid"])
         self.assertEqual(first["edited"], {})  # the latest row itself is unchanged
@@ -240,6 +242,27 @@ class TestEditing(ApiTestCase):
     def test_no_op_edit(self):
         result = self.api.set_cell("claims", "CLM001|24", "cumulative_incurred", 250_000)
         self.assertFalse(result["changed"])
+
+    def test_rows_are_columnar_json(self):
+        grid = self.api.grid("claims", "by_row")
+        keys = [c["key"] for c in grid["columns"]]
+        row = next(r for r in grid["rows"] if r["key"] == "CLM001|12")
+        values = dict(zip(keys, row["v"]))
+        self.assertEqual(values["loss_date"], "2022-03-01")
+        self.assertEqual(values["cumulative_incurred"], 120_000.0)
+        self.assertIsNone(values["line_of_business"])
+        self.assertIs(values["claim_in_xs_of_deductible"], False)
+        json.dumps(grid, allow_nan=False)
+
+    def test_data_keys_move_only_with_the_data(self):
+        before = self.api.snapshot()["data"]["keys"]
+        self.assertEqual(self.api.grid("claims")["data_key"], before["claims"])
+        self.api.set_cell("exposures", "EXP2022", "exposure_value", 1_100_000)
+        after = self.api.snapshot()["data"]["keys"]
+        self.assertEqual(after["claims"], before["claims"])
+        self.assertNotEqual(after["exposures"], before["exposures"])
+        self.api.undo()
+        self.assertEqual(self.api.snapshot()["data"]["keys"], before)
 
     def test_exposure_edit(self):
         result = self.api.set_cell("exposures", "EXP2023", "exposure_value", 2_400_000)

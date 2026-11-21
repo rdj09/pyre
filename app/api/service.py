@@ -167,6 +167,26 @@ def _json(value: Any) -> Any:
     return to_jsonable(value)
 
 
+def _json_frame(frame: pd.DataFrame) -> list[list[Any]]:
+    """Rows of ``frame`` as JSON lists, vectorised: dates as ISO strings, enums by name,
+    NaN/NaT as ``None``."""
+    out = pd.DataFrame(index=frame.index)
+    for name in frame.columns:
+        col = frame[name]
+        if pd.api.types.is_datetime64_any_dtype(col):
+            text = col.dt.strftime("%Y-%m-%d")
+            out[name] = text.astype(object).where(col.notna(), None)
+        elif pd.api.types.is_bool_dtype(col):
+            out[name] = col.astype(object)
+        elif pd.api.types.is_integer_dtype(col):
+            out[name] = col.astype(object)
+        elif pd.api.types.is_float_dtype(col):
+            out[name] = col.astype(object).where(col.notna(), None)
+        else:
+            out[name] = [_json(v) for v in col.tolist()]
+    return out.values.tolist()
+
+
 def compact_amount(value: float) -> str:
     """``200k``, ``1.5m``: the market shorthand for layer terms."""
     if value >= 1_000_000_000:
@@ -501,6 +521,7 @@ class WorkbenchApi:
         return {
             "name": session.name,
             "path": str(session.path),
+            "cursor": rs.cursor,  # moves with every committed change (fetch changes then)
             "edits": len(rs.active),
             "can_undo": rs.can_undo,
             "can_redo": rs.can_redo,
@@ -665,6 +686,7 @@ class WorkbenchApi:
                 "years": years,
                 "value": float(exposures["exposure_value"].sum()),
             }
+        out["keys"] = self._data_keys()
         edits = self.state.project.state.active if self.state.project else []
         out["edits"] = {
             entity: sum(1 for e in edits if e.entity == entity)
@@ -673,6 +695,15 @@ class WorkbenchApi:
         return out
 
     # -- grids -------------------------------------------------------------------------------
+
+    def _data_keys(self) -> dict[str, Optional[str]]:
+        """A key per grid that changes exactly when its rows or edited cells do: the
+        front end re-fetches a grid only then (not on every simulation step)."""
+        session = self.state.project
+        if session is None:
+            return {e: None for e in ENTITIES}
+        keys = session.state.input_keys()
+        return {e: keys.get(e) for e in ENTITIES}
 
     def _edited_cells(self, entity: str) -> dict[tuple, dict[str, Any]]:
         """Cells whose current value differs from the original, keyed by
@@ -700,8 +731,11 @@ class WorkbenchApi:
     def grid(self, entity: str, view: str = "by_claim") -> dict[str, Any]:
         """Rows of the claims or exposures grid with their edited cells.
 
-        Claims ``by_claim``: one row per claim with its latest development values and the
-        development history as ``children``; ``by_row``: one row per development point.
+        Columnar and compact (a 20,000-row claims grid is a few MB): each row is
+        ``{"key", "v": [values in column order], "edited": {field: mark}}``. Claims
+        ``by_claim``: one row per claim (its latest development point) with the claim's
+        development rows as ``children``; ``by_row``: one row per development point.
+        ``data_key`` changes exactly when the grid's content does.
         """
         if entity not in ENTITIES:
             raise ApiError(f"There is no {entity!r} grid.", status=404)
@@ -714,43 +748,40 @@ class WorkbenchApi:
             "view": view if entity == "claims" else "by_row",
             "columns": [c.to_dict() for c in columns],
             "rows": [],
-            "rev": self.rev,
+            "data_key": self._data_keys().get(entity),
             "editable": self.state.project is not None,
         }
         if frame is None or frame.empty:
             return payload
+        keys = [c.key for c in columns]
+        values = _json_frame(frame.reindex(columns=keys))
+        if entity == "claims":
+            months = pd.to_numeric(frame["development_month"]).astype(int).astype(str)
+            row_keys = (frame["claim_id"].astype(str) + "|" + months).tolist()
+        else:
+            row_keys = frame["exposure_id"].astype(str).tolist()
         edited = self._edited_cells(entity)
-        keys = [c.key for c in columns if c.key in frame.columns]
-        records = frame[keys].to_dict("records")
-
-        def row_of(record: Mapping[str, Any]) -> dict[str, Any]:
-            values = {k: _json(record.get(k)) for k in keys}
-            if entity == "claims":
-                key = f"{values['claim_id']}|{int(values['development_month'])}"
-            else:
-                key = str(values["exposure_id"])
-            marks = {}
-            for column in columns:
-                if not column.editable:
-                    continue
-                hit = edited.get(ev.cell_identity(entity, key, column.key))
-                if hit is not None:
-                    marks[column.key] = hit
-            return {"key": key, "values": values, "edited": marks}
-
-        rows = [row_of(r) for r in records]
+        editable = [c.key for c in columns if c.editable]
+        by_row: dict[str, dict[str, Any]] = {}
+        if edited:
+            for key in row_keys:
+                marks = {f: edited[ident] for f in editable
+                         if (ident := ev.cell_identity(entity, key, f)) in edited}
+                if marks:
+                    by_row[key] = marks
+        rows = [{"key": key, "v": v, "edited": by_row.get(key, {})}
+                for key, v in zip(row_keys, values)]
         if entity == "claims" and view == "by_claim":
-            by_claim: dict[str, list[dict[str, Any]]] = {}
+            month_at = keys.index("development_month")
+            groups: dict[str, list[dict[str, Any]]] = {}
             for row in rows:
-                by_claim.setdefault(str(row["values"]["claim_id"]), []).append(row)
+                groups.setdefault(row["key"].rsplit("|", 1)[0], []).append(row)
             grouped = []
-            for claim_rows in by_claim.values():
-                claim_rows.sort(key=lambda r: int(r["values"]["development_month"]))
-                latest = dict(claim_rows[-1])
-                edited_any = {f: m for r in claim_rows for f, m in r["edited"].items()}
-                latest = {**latest, "children": claim_rows, "edited": latest["edited"],
-                          "history_edited": sorted(edited_any)}
-                grouped.append(latest)
+            for claim_rows in groups.values():
+                claim_rows.sort(key=lambda r: int(r["v"][month_at]))
+                latest = claim_rows[-1]
+                history = sorted({f for r in claim_rows for f in r["edited"]})
+                grouped.append({**latest, "children": claim_rows, "history_edited": history})
             rows = grouped
         payload["rows"] = rows
         return payload

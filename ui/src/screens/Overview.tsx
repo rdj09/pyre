@@ -26,13 +26,13 @@ export function Overview() {
   const { snapshot, prefs } = useStore();
   const { navigate } = useRouter();
   const [changes, setChanges] = useState<Change[]>([]);
-  const rev = snapshot?.rev;
+  const cursor = snapshot?.project?.cursor;
 
   useEffect(() => {
     let live = true;
     api.changes(5).then((c) => live && setChanges(c)).catch(() => {});
     return () => { live = false; };
-  }, [rev]);
+  }, [cursor]);
 
   if (!snapshot?.project) return null;
   const { contract, layers, data, summary } = snapshot;

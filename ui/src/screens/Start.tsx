@@ -33,7 +33,7 @@ export function Start() {
 
   useEffect(() => {
     api.recent().then(setRecent).catch(() => setRecent([]));
-  }, [store.snapshot?.rev]);
+  }, [project?.path]);
 
   const opened = (next: Snapshot) => {
     store.accept(next);
