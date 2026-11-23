@@ -418,13 +418,15 @@ class TestLaptopScreen(unittest.TestCase):
       const out = [];
       const root = document.documentElement;
       if (root.scrollWidth > root.clientWidth + 1) out.push('page scrolls sideways');
-      for (const el of document.querySelectorAll('.rail__item-text, .figure__value, .summary__shorthand, h1'))
-        if (el.offsetParent && el.scrollWidth > el.clientWidth + 1) out.push('cut: ' + el.textContent);
+      const named = '.rail__item-text, .figure__value, .summary__shorthand, h1';
+      for (const el of document.querySelectorAll(named))
+        if (el.offsetParent && el.scrollWidth > el.clientWidth + 1)
+          out.push('cut: ' + el.textContent);
       const summary = document.querySelector('.summary__layer');
       if (summary && summary.scrollWidth > summary.clientWidth + 1) out.push('summary scrolls');
       const years = document.querySelector('.years');
-      if (years && years.closest('.table-wrap').scrollWidth > years.closest('.table-wrap').clientWidth + 1)
-        out.push('per-year table scrolls');
+      const wrap = years && years.closest('.table-wrap');
+      if (wrap && wrap.scrollWidth > wrap.clientWidth + 1) out.push('per-year table scrolls');
       return out;
     }"""
 

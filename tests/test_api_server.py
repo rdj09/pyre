@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import urllib.parse
 import os
 import tempfile
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 

@@ -33,12 +33,12 @@ and the test recomputes it.
 
 | Path | What it is |
 |---|---|
-| `src/lib/api.ts` | Types and calls for the local API (`app/api/server.py`). Every command sends `X-Freyja: 1` and JSON. |
+| `src/lib/api.ts` | Types and calls for the local API (`app/api/server.py`). Every command sends `X-Freyja: 1` and JSON; a `Blob` body (an import file) goes as `application/octet-stream`. |
 | `src/lib/store.tsx` | The latest snapshot (long-polled from `/api/state?after=rev`), preferences (theme, amounts, row density), toasts, the selected cell, the side panel's tab. |
-| `src/lib/router.tsx` | A small history router; `SCREENS` lists every screen in the rail's order (the server's `APP_ROUTES` serves the same paths). |
+| `src/lib/router.tsx` | A small history router; `SCREENS` lists every screen in the rail's order and `ROUTES` adds `start` and `import` (the server's `APP_ROUTES` serves the same paths). |
 | `src/lib/format.ts` | en-GB formatting (tabular figures in CSS) and parsing of what users type (`250k`, `1.2m`, `01/03/2022`) and paste (Excel's tab-separated blocks). |
 | `src/components/` | App shell (`TopBar`, `Rail`, `PricingSummary`, `Inspector` with Notes and History, `StatusBar`), `DataGrid`, `Field` (a form field that saves itself), `Chart` (the chart kit), `LayerTower`, `CommandPalette`, `ShortcutsDialog`, `Toasts`, `Popover`. |
-| `src/screens/` | `Start`, `Overview`, `DataScreen` (claims and exposures), `Contract`, `ModelScreen` (the five models), `Changes`, `Versions`, `Compare`, `Report`. |
+| `src/screens/` | `Start` (with starting from a previous project), `Overview`, `DataScreen` (claims and exposures), `Import` (column matching and checks before loading), `Contract`, `ModelScreen` (the five models), `Changes`, `Versions`, `Compare`, `Report`. |
 | `src/styles/tokens.css` | Generated design tokens. **Do not edit**: change `app/brand_tokens.py` and run `python scripts/build_tokens.py`. |
 | `src/styles/base.css`, `app.css` | Global base (fonts from `/assets/fonts`) and component styles, using tokens only. |
 
@@ -62,5 +62,10 @@ and the test recomputes it.
   a hover readout that keyboard focus also opens, and a table view of every chart. The
   palette is validated for colour-vision separation in both themes; re-run the check
   (see `CHART_PALETTE` in `app/brand_tokens.py`) before changing it.
+- **1366×768 is the smallest screen we design for.** Check new screens there with the
+  side panel shut and open (`TestLaptopScreen` in `tests/test_ui_e2e.py` lists the
+  routes): nothing scrolls sideways, nothing is cut. From 1280px the side panel has its
+  own column; layout rules for when it is open hang off `.shell--inspector`, not
+  container queries (they would trap the fixed-position tooltips).
 - **The classic workbench** (`/classic`) is one link away at the foot of the rail and
   opens the same project.

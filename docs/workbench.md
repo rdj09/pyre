@@ -47,7 +47,27 @@ Freyja brand and replaces the numbered tabs with one window:
 
 ### Screens
 
-- **Start**: recent projects, a new project, open a folder, the demo project.
+- **Start**: recent projects, a new project, open a folder, the demo project. A new
+  project can **start from a previous one**: pick it (or **Start a new project from…**
+  on a recent project), take its working copy or one of its saved versions, and choose
+  what to carry over: the contract and layers, model settings, claims, exposures and
+  notes. Ticking **Move the contract on a year** moves the inception and expiry (and the
+  year in the contract ID) on by a year; the name is suggested the same way
+  ("Acme XoL 2026" becomes "Acme XoL 2027"). The previous project is only read, never
+  changed or locked, so it can stay open elsewhere; the new project's changes say where
+  each part came from.
+- **Import data**: claims or exposures from a .csv or .xlsx file (up to 50 MB), from
+  the Claims or Exposures screen, the Overview's data health, or search. Choose the
+  sheet and the row the column names are on; each field is matched to a column by its
+  name (the workbench's own names first, then common alternatives such as "Incurred" or
+  "Sum insured"), and every match can be changed, with the column's first values beside
+  it. Say how dates (day or month first) and numbers (1,234.5 or 1.234,5) are written.
+  The file is checked as you match: each problem names its file row, column and field
+  (a number or date that cannot be read, a required field left empty, a month repeated
+  for a claim, a limit of 0, an exposure ending before it starts) and warnings flag what
+  may be wrong (paid above incurred, a claim whose limit differs between rows, several
+  currencies). **Nothing is saved until the check finds no problems**; then Load
+  replaces the project's claims or exposures as one change, and Undo takes it back.
 - **Overview**: the contract, the layer tower drawn to scale with each layer's figures,
   data health and recent changes.
 - **Claims** and **Exposures**: a fast editable grid. Edited cells carry a gold tint
@@ -87,9 +107,17 @@ Freyja brand and replaces the numbered tabs with one window:
 - **Report**: the pricing report as it downloads, as HTML or Excel. While the simulation
   runs it holds the years simulated so far and says it is provisional.
 
-Every chart has a table view, a legend when it has two or more series, and a readout on
-hover that keyboard focus also opens. Chart colours come from a palette checked for
+Every chart has a table view, a legend when it has two or more series or a reference
+line (a reference line is named in the legend with its value), and a readout on hover
+that keyboard focus also opens. Chart colours come from a palette checked for
 colour-vision separation in both themes (`CHART_PALETTE` in `app/brand_tokens.py`).
+
+**Laptop screens.** The workbench is built for 1366×768 and up, and checked there
+with the side panel shut and open (`TestLaptopScreen` in `tests/test_ui_e2e.py`): no
+screen scrolls sideways and no label or figure is cut. From 1280px wide the side panel
+takes its own column beside the page; with it open, screens with a settings column
+(the models, the contract editor, import, compare, versions) stack, results first.
+Below 1280px the panel opens over the page.
 
 Keyboard: arrows, Enter or F2 to edit, Tab, Esc in the grid and in every field (Esc never
 saves); Ctrl+Z / Ctrl+Shift+Z to undo and redo; F9 to recalculate; Ctrl+1 to Ctrl+9 for
