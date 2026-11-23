@@ -179,7 +179,14 @@ class RecentHandler(BaseHandler):
 
 
 class ProjectHandler(BaseHandler):
-    """``POST /api/projects/<create|open|demo|close>``."""
+    """``POST /api/projects/<create|open|demo|close|from-previous>``; ``GET
+    /api/projects/previous?path=`` reads a previous project without opening it."""
+
+    def get(self, action: str) -> None:
+        if action != "previous":
+            raise web.HTTPError(404)
+        path = self.get_argument("path", "")
+        self.run(lambda: self.api.previous_project(path))
 
     def post(self, action: str) -> None:
         body = self.body()
@@ -190,6 +197,13 @@ class ProjectHandler(BaseHandler):
                                                   bool(body.get("force"))),
             "demo": lambda: self.api.open_demo(body.get("folder") or None),
             "close": self.api.close_project,
+            "from-previous": lambda: self.api.create_from_previous(
+                str(body.get("name") or ""), str(body.get("path") or ""),
+                version_id=body.get("version_id") if isinstance(body.get("version_id"), int)
+                else None,
+                folder=body.get("folder") or None,
+                **{k: body.get(k) is not False for k in
+                   ("contract", "settings", "claims", "exposures", "notes", "roll_forward")}),
         }
         if action not in actions:
             raise web.HTTPError(404)
@@ -509,7 +523,7 @@ def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
     return [
         (r"/api/state", StateHandler, kw),
         (r"/api/projects/recent", RecentHandler, kw),
-        (r"/api/projects/(create|open|demo|close)", ProjectHandler, kw),
+        (r"/api/projects/(create|open|demo|close|from-previous|previous)", ProjectHandler, kw),
         (r"/api/grid/([a-z]+)", GridHandler, kw),
         (r"/api/cell/?", CellHandler, kw),
         (r"/api/cell/(revert|history)", CellHandler, kw),

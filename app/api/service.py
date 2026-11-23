@@ -35,6 +35,7 @@ from app.audit import (
     to_jsonable,
 )
 from app.models_service import MODEL_KEYS, MODEL_TITLES
+from app.notes import NOTE_SECTIONS
 from app.project import events as ev
 from app.project import recent
 from app.project.session import EditRejected, ProjectSession
@@ -484,6 +485,123 @@ class WorkbenchApi:
             "full_subject_premium": 2_200_000,
         }))
         self._open(session)
+        self.bump()
+        return self.snapshot()
+
+    # -- start from a previous project -----------------------------------------------------
+
+    def previous_project(self, path: str) -> dict[str, Any]:
+        """What a previous project holds, read without opening it: its contract and layers,
+        data, changed settings, notes and saved versions; and a name for the next one."""
+        from app.project.store import ReadOnlyStore
+
+        if not (path or "").strip():
+            raise ApiError("Choose the previous project.")
+        try:
+            store = ReadOnlyStore.read(path.strip())
+        except (ProjectError, OSError) as exc:
+            raise ApiError(f"Could not read {path}: {exc}") from exc
+        try:
+            rs = store.replay()
+            versions = store.list_versions()
+            notes = {k: n for k, n in store.notes().items() if n.markdown.strip()}
+            name = store.name
+        except (ProjectError, ev.ReplayError) as exc:
+            raise ApiError(f"Could not read {path}: {exc}") from exc
+        finally:
+            store.close()
+        meta = rs.contract_metadata
+        year = meta.inception_date.year if meta is not None else None
+        return {
+            "path": str(Path(path.strip())), "name": name,
+            "suggested_name": next_name(name, year),
+            "contract": None if meta is None else {
+                "id": meta.contract_id, "cedent": meta.cedent_name,
+                "inception": meta.inception_date.isoformat(),
+                "expiration": meta.expiration_date.isoformat(),
+                "next_inception": roll_year(meta.inception_date).isoformat(),
+                "next_expiration": roll_year(meta.expiration_date).isoformat(),
+            },
+            "layers": [{"id": lyr.layer_id, "name": lyr.layer_name,
+                        "shorthand": layer_shorthand(
+                            str(to_jsonable(lyr.layer_type)), float(lyr.occurrence_attachment),
+                            float(lyr.occurrence_limit), float(lyr.cession or 1.0),
+                            float(lyr.aggregate_attachment), float(lyr.aggregate_limit))}
+                       for lyr in rs.layers],
+            "claims": None if rs.claims is None else len(rs.claims),
+            "exposures": None if rs.exposures is None else len(rs.exposures),
+            "settings": sorted(model_pages.PAGE_TITLES.get(k, k)
+                               for k, v in rs.settings.items() if v),
+            "notes": sorted(NOTE_TITLES.get(k, k) for k in notes),
+            "versions": [{"id": v.id, "label": v.label, "final": v.is_final,
+                          "created_at": v.created_at} for v in reversed(versions)],
+        }
+
+    def create_from_previous(self, name: str, path: str, *, version_id: Optional[int] = None,
+                             folder: Optional[str] = None, contract: bool = True,
+                             settings: bool = True, claims: bool = True,
+                             exposures: bool = True, notes: bool = True,
+                             roll_forward: bool = True) -> dict[str, Any]:
+        """A new project that starts from a previous one (its working copy, or one of its
+        saved versions): what is carried becomes the new project's originals -- the data,
+        the contract (its period moved on a year with ``roll_forward``) and its layers --
+        and the previous settings and notes are set again. The previous project is read,
+        never changed."""
+        from app.project.store import ReadOnlyStore
+
+        if not (name or "").strip():
+            raise ApiError("Name the new project.")
+        try:
+            store = ReadOnlyStore.read((path or "").strip())
+        except (ProjectError, OSError) as exc:
+            raise ApiError(f"Could not read {path}: {exc}") from exc
+        try:
+            if version_id is not None:
+                info = store.version(int(version_id))
+                rs = store.version_state(info.id)
+                kept_notes = store.notes(info.id)
+                origin = f"{store.name}, version #{info.id} {info.label}"
+            else:
+                rs = store.replay()
+                kept_notes = store.notes()
+                origin = f"{store.name}, working copy"
+        except (ProjectError, ev.ReplayError, ValueError, KeyError) as exc:
+            raise ApiError(f"Could not read {path}: {exc}") from exc
+        finally:
+            store.close()
+        source = f"from {origin}"
+        try:
+            session = ProjectSession.create(recent.project_path(name, folder), name.strip())
+        except (ProjectError, ValueError, OSError) as exc:
+            raise ApiError(f"Could not create the project: {exc}") from exc
+        try:
+            data = [(entity, value, source) for entity, value, wanted in
+                    (("claims", rs.claims, claims), ("exposures", rs.exposures, exposures))
+                    if wanted and value is not None]
+            if data:
+                session.load_many(data)
+            if contract and rs.contract_metadata is not None:
+                meta = rs.contract_metadata
+                if roll_forward:
+                    meta = rolled_contract(meta)
+                session.set_contract(meta, source=source)
+                for layer in rs.layers:
+                    session.add_layer(layer)
+        except _REJECTED as exc:
+            session.close()
+            raise ApiError(f"The new project could not take {origin}: {exc}") from exc
+        self._open(session)
+        if settings:
+            for model, values in rs.settings.items():
+                if values and model in model_pages.DEFAULT_SETTINGS:
+                    try:
+                        self.state.update_model_settings(model, dict(values))
+                    except _REJECTED:
+                        log.warning("setting %s not carried over", model, exc_info=True)
+        if notes:
+            for key, note in kept_notes.items():
+                if note.markdown.strip():
+                    self.state.set_note(key, note.markdown)
         self.bump()
         return self.snapshot()
 
@@ -1408,6 +1526,36 @@ class WorkbenchApi:
                 "original": _json(original), "current": _json(current)}
 
 
+def roll_year(day: date) -> date:
+    """The same day a year on (28 February for 29 February)."""
+    try:
+        return day.replace(year=day.year + 1)
+    except ValueError:
+        return day.replace(year=day.year + 1, day=28)
+
+
+def next_name(name: str, year: Optional[int]) -> str:
+    """``Acme XoL 2026`` -> ``Acme XoL 2027``; without a year, ``<name> renewal``."""
+    years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", name)]
+    if years:
+        last = years[-1] if year is None or year not in years else year
+        return re.sub(rf"(?<!\d){last}(?!\d)", str(last + 1), name)
+    return f"{name} renewal"
+
+
+def rolled_contract(meta: Any) -> Any:
+    """The contract a year on: its period moved one year, and a year in its ID moved
+    with it (``DEMO-2024`` -> ``DEMO-2025``)."""
+    from app.service import build_contract_metadata
+
+    d = to_jsonable(meta.to_dict())
+    year = meta.inception_date.year
+    d["inception_date"] = roll_year(meta.inception_date)
+    d["expiration_date"] = roll_year(meta.expiration_date)
+    d["contract_id"] = re.sub(rf"(?<!\d){year}(?!\d)", str(year + 1), str(d["contract_id"]))
+    return build_contract_metadata(d)
+
+
 @dataclass
 class ImportJob:
     """A file read for import: its sheets as raw cells, until it is loaded or dropped."""
@@ -1424,6 +1572,8 @@ def _json_cell(value: Any) -> Any:
         return None
     return value
 
+
+NOTE_TITLES = {key: section.title for key, section in NOTE_SECTIONS.items()}
 
 _SAFE_HREF = re.compile(r"^(https?:|mailto:|#)", re.IGNORECASE)
 

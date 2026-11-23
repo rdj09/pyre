@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 import os
 import tempfile
 from pathlib import Path
@@ -285,3 +286,19 @@ class TestImportOverHttp(ApiServerTestCase):
                               headers={"Content-Type": "application/octet-stream",
                                        "X-Freyja": "1"})
         self.assertEqual(response.code, 415)
+
+
+class TestFromPreviousOverHttp(ApiServerTestCase):
+    def test_read_then_create(self):
+        source = self.json(self.post("/api/projects/demo"))["project"]["path"]
+        quoted = urllib.parse.quote(source)
+        summary = self.json(self.fetch(f"/api/projects/previous?path={quoted}"))
+        self.assertEqual(summary["contract"]["id"], "DEMO-2024")
+        created = self.post("/api/projects/from-previous",
+                            {"name": "Next year", "path": source, "claims": False})
+        self.assertEqual(created.code, 200)
+        snap = self.json(created)
+        self.assertEqual((snap["project"]["name"], snap["contract"]["id"]),
+                         ("Next year", "DEMO-2025"))
+        self.assertIsNone(snap["data"]["claims"])
+        self.assertEqual(self.fetch("/api/projects/create").code, 404)  # GET: only previous

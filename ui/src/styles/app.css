@@ -974,6 +974,17 @@
 .problem__where { color: var(--fx-text-muted); }
 .problem--more { color: var(--fx-text-muted); padding-left: 22px; }
 
+/* ---- start from a previous project ---------------------------------------------------- */
+
+.start__from { display: flex; flex-wrap: wrap; gap: var(--fx-space-2) var(--fx-space-5); align-items: center; }
+.start__from .field__label { flex-basis: 100%; }
+.start__carry { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--fx-space-2); }
+.start__carry legend { margin-bottom: var(--fx-space-2); padding: 0; }
+.choice--off { color: var(--fx-text-muted); cursor: default; }
+.recent__item { display: flex; align-items: center; }
+.recent__item .recent__button { flex: 1; min-width: 0; }
+.recent__from { flex: none; margin-right: var(--fx-space-2); }
+
 /* ---- start screen ----------------------------------------------------------------- */
 
 .start { display: grid; grid-template-columns: minmax(320px, 0.9fr) minmax(0, 1.4fr); height: 100%; }

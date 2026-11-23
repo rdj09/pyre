@@ -372,3 +372,34 @@ class TestImportInTheBrowser(unittest.TestCase):
         self.page.keyboard.press("Control+z")
         self.page.get_by_text("CLM001").first.wait_for(timeout=10000)
         self.assertEqual(self.errors, [])
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestStartFromPrevious(unittest.TestCase):
+    """A new project from a previous one: chosen from its recent entry, moved on a year."""
+
+    def test_new_project_from_the_demo(self):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(workbench_sandbox())
+            server = launcher.start_server()
+            stack.callback(server.stop)
+            p = stack.enter_context(sync_playwright())
+            browser = _launch(p)
+            stack.callback(browser.close)
+            page = browser.new_page(viewport={"width": 1366, "height": 768})
+            errors: list[str] = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(server.url + "start")
+            page.get_by_role("button", name="Open the demo project").click()
+            page.wait_for_url("**/overview")
+            page.goto(server.url + "start")
+            page.get_by_role("button", name="Start a new project from Demo XoL").click()
+            page.get_by_text("Move the contract on a year").wait_for(timeout=10000)
+            name = page.get_by_role("textbox", name="New project name")
+            self.assertEqual(name.input_value(), "Demo XoL renewal")
+            name.fill("Demo XoL 2025")
+            page.get_by_role("button", name="Create project").click()
+            page.wait_for_url("**/overview")
+            page.get_by_text("DEMO-2025").wait_for(timeout=10000)
+            self.assertIn("Demo XoL 2025", page.locator(".topbar").inner_text())
+            self.assertEqual(errors, [])

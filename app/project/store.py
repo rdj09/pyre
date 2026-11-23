@@ -1087,3 +1087,41 @@ def _release_lock(folder: Path) -> None:
             lock.unlink()
         except OSError:  # pragma: no cover
             pass
+
+
+class ReadOnlyStore(ProjectStore):
+    """Another project, read without opening it: no lock taken (it may be open on this or
+    another computer), nothing written. For starting a new project from a previous one."""
+
+    @classmethod
+    def read(cls, path: Path | str) -> ReadOnlyStore:
+        folder = Path(path).expanduser()
+        if not (folder / DB_NAME).exists():
+            alt = normalise_path(folder)
+            if (alt / DB_NAME).exists():
+                folder = alt
+            else:
+                raise ProjectError(f"{folder} is not a Freyja project (no {DB_NAME})")
+        db = (folder / DB_NAME).resolve()
+        try:
+            conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True,
+                                   isolation_level=None, check_same_thread=False)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+        except sqlite3.Error as exc:
+            raise ProjectError(f"{folder}: cannot read {DB_NAME} ({exc})") from exc
+        if version != SCHEMA_VERSION:
+            conn.close()
+            raise ProjectError(f"{folder} has project schema {version}; this Freyja reads "
+                               f"schema {SCHEMA_VERSION}")
+        store = cls(folder.resolve(), conn, None)
+        store._refresh()
+        return store
+
+    def close(self) -> None:  # no lock to release, no open count to keep
+        if not self._closed:
+            self._closed = True
+            with self._lock:
+                self._conn.close()
+
+    def _write(self, fn: Callable[[sqlite3.Connection], _T]) -> _T:
+        raise ProjectError(f"{self.path} is open read-only here")

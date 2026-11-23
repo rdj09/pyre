@@ -1,8 +1,11 @@
 // The first screen: recent projects, a new project, a project folder, or the demo.
 
-import { ArrowLeft, FolderOpen, FolderPlus, PlaySquare } from "lucide-react";
+import { ArrowLeft, CopyPlus, FolderOpen, FolderPlus, PlaySquare } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, ApiError, type RecentProject, type Snapshot } from "../lib/api";
+import {
+  api, ApiError, previous, type FromPrevious, type PreviousProject, type RecentProject, type Snapshot,
+} from "../lib/api";
+import { formatDate } from "../lib/format";
 import { LEGAL_LINE } from "../lib/brand";
 import { CLASSIC_URL, useRouter } from "../lib/router";
 import { useStore } from "../lib/store";
@@ -23,6 +26,7 @@ export function Start() {
   const { navigate } = useRouter();
   const [recent, setRecent] = useState<RecentProject[] | null>(null);
   const [mode, setMode] = useState<"none" | "new" | "open">("none");
+  const [startFrom, setStartFrom] = useState<string>("");  // a previous project's folder, or "" for an empty project
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
   const [path, setPath] = useState("");
@@ -59,6 +63,12 @@ export function Start() {
   const onCreate = (event: FormEvent) => {
     event.preventDefault();
     attempt(() => api.createProject(name.trim(), folder.trim() || undefined));
+  };
+  const fromProject = (path: string) => {
+    setMode("new");
+    setStartFrom(path);
+    setProblem(null);
+    window.scrollTo({ top: 0 });
   };
   const onOpen = (event: FormEvent) => {
     event.preventDefault();
@@ -121,9 +131,27 @@ export function Start() {
             </button>
           </div>
 
-          {mode === "new" && (
+          {mode === "new" && startFrom && (
+            <FromPreviousForm path={startFrom} recent={recent ?? []} busy={busy}
+                              onPath={setStartFrom}
+                              onCreate={(body) => attempt(() => previous.create(body))}
+                              onEmpty={() => setStartFrom("")} />
+          )}
+
+          {mode === "new" && !startFrom && (
             <form className="start__form" onSubmit={onCreate}>
               <div style={{ display: "grid", gap: 12 }}>
+                {(recent?.length ?? 0) > 0 && (
+                  <div className="start__from" role="group" aria-label="Start with">
+                    <span className="field__label">Start with</span>
+                    <label className="choice"><input type="radio" name="start-from" checked readOnly /> An empty project</label>
+                    <label className="choice">
+                      <input type="radio" name="start-from" checked={false}
+                             onChange={() => recent && recent[0] && setStartFrom(recent[0].path)} />
+                      A previous project
+                    </label>
+                  </div>
+                )}
                 <label className="field">
                   <span className="field__label">Project name</span>
                   <input className="input" value={name} onChange={(e) => setName(e.target.value)}
@@ -170,6 +198,12 @@ export function Start() {
                       <span className="recent__path" title={p.path}>{p.folder}</span>
                       <span className="recent__when">{since(p.modified)}</span>
                     </button>
+                    <button className="button button--quiet button--small recent__from" disabled={busy}
+                            title={`Start a new project from ${p.name}`}
+                            aria-label={`Start a new project from ${p.name}`}
+                            onClick={() => fromProject(p.path)}>
+                      <CopyPlus size={16} aria-hidden="true" />
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -183,5 +217,107 @@ export function Start() {
         </div>
       </main>
     </div>
+  );
+}
+
+
+/** A new project that starts from a previous one: which project, its working copy or a
+ * saved version, what to carry over, and whether the contract moves on a year. */
+function FromPreviousForm({ path, recent, busy, onPath, onCreate, onEmpty }: {
+  path: string;
+  recent: RecentProject[];
+  busy: boolean;
+  onPath: (path: string) => void;
+  onCreate: (body: FromPrevious) => void;
+  onEmpty: () => void;
+}) {
+  const [source, setSource] = useState<PreviousProject | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [version, setVersion] = useState<number | null>(null);
+  const [carry, setCarry] = useState({ contract: true, settings: true, claims: true, exposures: true, notes: true });
+  const [roll, setRoll] = useState(true);
+
+  useEffect(() => {
+    let live = true;
+    setSource(null);
+    setError(null);
+    previous.read(path)
+      .then((p) => { if (live) { setSource(p); setName(p.suggested_name); setVersion(null); } })
+      .catch((e) => live && setError(e instanceof ApiError ? e.message : String(e)));
+    return () => { live = false; };
+  }, [path]);
+
+  const options: { key: keyof typeof carry; label: string; detail: string; available: boolean }[] = source ? [
+    { key: "contract", label: "Contract and layers",
+      detail: source.contract ? `${source.contract.id}, ${source.layers.map((l) => l.shorthand).join("; ") || "no layers"}` : "none set up",
+      available: !!source.contract },
+    { key: "claims", label: "Claims", detail: source.claims === null ? "none loaded" : `${source.claims.toLocaleString("en-GB")} claims`, available: source.claims !== null },
+    { key: "exposures", label: "Exposures", detail: source.exposures === null ? "none loaded" : `${source.exposures.toLocaleString("en-GB")} exposures`, available: source.exposures !== null },
+    { key: "settings", label: "Model settings", detail: source.settings.length ? `changed in ${source.settings.join(", ")}` : "all at their defaults", available: source.settings.length > 0 },
+    { key: "notes", label: "Notes", detail: source.notes.length ? source.notes.join(", ") : "none written", available: source.notes.length > 0 },
+  ] : [];
+
+  return (
+    <form className="start__form" onSubmit={(e) => {
+      e.preventDefault();
+      onCreate({ name: name.trim(), path, version_id: version, roll_forward: roll, ...carry });
+    }}>
+      <div style={{ display: "grid", gap: 14 }}>
+        <div className="start__from" role="group" aria-label="Start with">
+          <span className="field__label">Start with</span>
+          <label className="choice"><input type="radio" name="start-from" checked={false} onChange={onEmpty} /> An empty project</label>
+          <label className="choice"><input type="radio" name="start-from" checked readOnly /> A previous project</label>
+        </div>
+        <label className="field">
+          <span className="field__label">Previous project</span>
+          <select className="input" value={path} onChange={(e) => onPath(e.target.value)}>
+            {!recent.some((r) => r.path === path) && <option value={path}>{path}</option>}
+            {recent.map((r) => <option key={r.path} value={r.path}>{r.name}</option>)}
+          </select>
+        </label>
+        {error && <div className="callout callout--danger" role="alert"><div className="callout__body">{error}</div></div>}
+        {!source && !error && <p className="muted">Reading the project.</p>}
+        {source && (
+          <>
+            <label className="field">
+              <span className="field__label">From</span>
+              <select className="input" value={version ?? ""} onChange={(e) => setVersion(e.target.value ? Number(e.target.value) : null)}>
+                <option value="">Its working copy, as it is now</option>
+                {source.versions.map((v) => (
+                  <option key={v.id} value={v.id}>Version #{v.id}, {v.label}{v.final ? " (final)" : ""}</option>
+                ))}
+              </select>
+            </label>
+            <fieldset className="start__carry">
+              <legend className="field__label">Carry over</legend>
+              {options.map((o) => (
+                <label key={o.key} className={`choice${o.available ? "" : " choice--off"}`}>
+                  <input type="checkbox" disabled={!o.available} checked={o.available && carry[o.key]}
+                         onChange={(e) => setCarry({ ...carry, [o.key]: e.target.checked })} />
+                  <span>{o.label} <span className="muted">({o.detail})</span></span>
+                </label>
+              ))}
+            </fieldset>
+            {source.contract && carry.contract && (
+              <label className="choice">
+                <input type="checkbox" checked={roll} onChange={(e) => setRoll(e.target.checked)} />
+                <span>Move the contract on a year <span className="muted">
+                  ({formatDate(source.contract.next_inception)} to {formatDate(source.contract.next_expiration)})</span></span>
+              </label>
+            )}
+            <label className="field">
+              <span className="field__label">New project name</span>
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} required />
+            </label>
+            <p className="field__hint">The previous project is only read, never changed. What you carry over
+              becomes the new project's starting point; settings and notes are set again in it.</p>
+          </>
+        )}
+      </div>
+      <button className="button button--primary" type="submit" disabled={busy || !source || !name.trim()}>
+        Create project
+      </button>
+    </form>
   );
 }

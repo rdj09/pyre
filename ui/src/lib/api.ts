@@ -522,3 +522,38 @@ export const importer = {
   check: (body: ImportRequest) => request<ImportCheck>("POST", "/api/import/check", body),
   load: (body: ImportRequest) => request<{ text: string; state: Snapshot }>("POST", "/api/import/load", body),
 };
+
+
+// -- start from a previous project ---------------------------------------------------------
+
+export interface PreviousProject {
+  path: string;
+  name: string;
+  suggested_name: string;
+  contract: { id: string; cedent: string; inception: string; expiration: string;
+    next_inception: string; next_expiration: string } | null;
+  layers: { id: number; name: string; shorthand: string }[];
+  claims: number | null;
+  exposures: number | null;
+  settings: string[];
+  notes: string[];
+  versions: { id: number; label: string; final: boolean; created_at: string }[];
+}
+
+export interface FromPrevious {
+  name: string;
+  path: string;
+  version_id: number | null;
+  folder?: string;
+  contract: boolean;
+  settings: boolean;
+  claims: boolean;
+  exposures: boolean;
+  notes: boolean;
+  roll_forward: boolean;
+}
+
+export const previous = {
+  read: (path: string) => request<PreviousProject>("GET", `/api/projects/previous?path=${encodeURIComponent(path)}`),
+  create: (body: FromPrevious) => request<Snapshot>("POST", "/api/projects/from-previous", body),
+};
