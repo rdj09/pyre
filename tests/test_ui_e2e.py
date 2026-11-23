@@ -403,3 +403,67 @@ class TestStartFromPrevious(unittest.TestCase):
             page.get_by_text("DEMO-2025").wait_for(timeout=10000)
             self.assertIn("Demo XoL 2025", page.locator(".topbar").inner_text())
             self.assertEqual(errors, [])
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestLaptopScreen(unittest.TestCase):
+    """At 1366 x 768 every screen fits its width, with the side panel shut and open: no
+    sideways scrolling, nothing cut off in the rail or the pricing summary, and the burn
+    cost's per-year table whole."""
+
+    ROUTES = ("overview", "claims", "exposures", "contract", "experience", "burn-cost",
+              "freq-sev", "exposure-rating", "simulation", "changes", "versions", "compare",
+              "report", "import?entity=claims")
+    PROBE = """() => {
+      const out = [];
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) out.push('page scrolls sideways');
+      for (const el of document.querySelectorAll('.rail__item-text, .figure__value, .summary__shorthand, h1'))
+        if (el.offsetParent && el.scrollWidth > el.clientWidth + 1) out.push('cut: ' + el.textContent);
+      const summary = document.querySelector('.summary__layer');
+      if (summary && summary.scrollWidth > summary.clientWidth + 1) out.push('summary scrolls');
+      const years = document.querySelector('.years');
+      if (years && years.closest('.table-wrap').scrollWidth > years.closest('.table-wrap').clientWidth + 1)
+        out.push('per-year table scrolls');
+      return out;
+    }"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(workbench_sandbox())
+        server = launcher.start_server()
+        stack.callback(server.stop)
+        cls.url = server.url
+        p = stack.enter_context(sync_playwright())
+        browser = _launch(p)
+        stack.callback(browser.close)
+        cls.page = browser.new_page(viewport={"width": 1366, "height": 768})
+        cls.page.goto(server.url + "start")
+        cls.page.get_by_role("button", name="Open the demo project").click()
+        cls.page.wait_for_url("**/overview")
+        cls.page.locator(".overview").wait_for()
+
+    def check_every_screen(self) -> None:
+        for route in self.ROUTES:
+            self.page.goto(self.url + route)
+            self.page.locator("h1").first.wait_for(timeout=15000)
+            if route == "burn-cost":
+                self.page.locator(".years").wait_for(timeout=15000)
+            self.page.wait_for_timeout(300)
+            with self.subTest(route=route):
+                self.assertEqual(self.page.evaluate(self.PROBE), [])
+
+    def test_1_side_panel_shut(self):
+        self.check_every_screen()
+
+    def test_2_side_panel_open(self):
+        self.page.goto(self.url + "overview")
+        self.page.get_by_role("button", name="Show the side panel").click()
+        self.page.locator(".inspector").wait_for()
+        box = self.page.locator(".inspector").bounding_box()
+        main = self.page.locator(".main").bounding_box()
+        assert box is not None and main is not None
+        self.assertLessEqual(main["x"] + main["width"], box["x"] + 1)  # beside, not over
+        self.check_every_screen()

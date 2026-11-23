@@ -108,7 +108,7 @@ export function ChartCard({ spec, wide }: { spec: ChartSpec; wide?: boolean }) {
   const plotted = spec.kind !== "table";
   const toggle = plotted && spec.kind !== "heatmap" && !spec.empty;  // a triangle is its own table
   const legend = (spec.kind === "bar" || spec.kind === "line" || spec.kind === "histogram")
-    && spec.series.length >= 2;
+    && (spec.series.length >= 2 || (spec.reference?.length ?? 0) > 0);
   return (
     <figure className={`chart${wide ? " chart--wide" : ""}`} aria-labelledby={titleId}>
       <figcaption className="chart__head">
@@ -146,9 +146,18 @@ export function ChartCard({ spec, wide }: { spec: ChartSpec; wide?: boolean }) {
 
 function Legend({ spec }: { spec: ChartSpec }) {
   const asLine = spec.kind === "line" || (spec.kind === "histogram" && spec.series.length > 1);
+  const series = spec.series.length >= 2 ? spec.series : [];  // one series: the title names it
   return (
     <ul className="chart__legend" aria-label="Legend">
-      {spec.series.map((s, i) => (
+      {(spec.reference ?? []).map((r) => (
+        <li key={`ref-${r.label}`} className="chart__legend-item chart__legend-item--reference">
+          <svg width="16" height="10" aria-hidden="true">
+            <line x1="1" x2="15" y1="5" y2="5" className="chart__legend-reference" />
+          </svg>
+          {r.label} <strong className="num">{formatValue(r.value, spec.y.unit)}</strong>
+        </li>
+      ))}
+      {series.map((s, i) => (
         <li key={s.name} className="chart__legend-item">
           <svg width="16" height="10" aria-hidden="true">
             {asLine
@@ -209,16 +218,17 @@ function AxisTitles({ spec, width, right = M.right }: { spec: ChartSpec; width: 
   );
 }
 
+/** Reference lines (a weighted burn cost, "exhausted"): a hairline across the plot,
+ * named in the legend rather than on the plot, where a label would sit on the marks. */
 function References({ spec, y, width, right = M.right }: {
   spec: ChartSpec; y: (v: number) => number; width: number; right?: number;
 }) {
   return (
     <g className="chart__reference">
       {(spec.reference ?? []).map((r) => (
-        <g key={r.label}>
-          <line x1={M.left} x2={width - right} y1={y(r.value)} y2={y(r.value)} />
-          <text x={width - right} y={y(r.value) - 5} textAnchor="end">{r.label} {tickText(r.value, spec.y.unit)}</text>
-        </g>
+        <line key={r.label} x1={M.left} x2={width - right} y1={y(r.value)} y2={y(r.value)}>
+          <title>{r.label} {formatValue(r.value, spec.y.unit)}</title>
+        </line>
       ))}
     </g>
   );

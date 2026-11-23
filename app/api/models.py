@@ -357,8 +357,8 @@ YEAR_COLUMNS = (
     ("in_weighted_burn_cost", "In weighted", "bool", "weighted_excluded_years"),
 )
 YEAR_RESULTS = (
-    ("latest_incurred_after_terms", "Reported after terms", "amount"),
-    ("dev_factor", "Factor to ultimate", "factor"),
+    ("latest_incurred_after_terms", "Reported", "amount"),
+    ("dev_factor", "To ultimate", "factor"),
     ("ultimate", "Ultimate", "amount"),
     ("burn_cost", "Burn cost", "percent"),
 )

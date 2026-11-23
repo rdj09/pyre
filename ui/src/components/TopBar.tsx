@@ -196,8 +196,8 @@ export function TopBar() {
       {project && (
         <button className="chrome-button chrome-button--icon"
                 onClick={() => store.setInspectorOpen(!store.inspectorOpen)}
-                aria-pressed={store.inspectorOpen} aria-label="Show the inspector"
-                title="Inspector">
+                aria-pressed={store.inspectorOpen} aria-label="Show the side panel"
+                title="Side panel: notes and history">
           <PanelRight size={18} />
         </button>
       )}

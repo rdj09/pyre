@@ -131,7 +131,7 @@ export function App() {
   }
 
   return (
-    <div className="shell">
+    <div className={`shell${store.inspectorOpen && project ? " shell--inspector" : ""}`}>
       <a className="visually-hidden" href="#main">Skip to the content</a>
       <TopBar />
       <Rail />

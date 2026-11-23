@@ -853,7 +853,8 @@
 .chart__zero { stroke: var(--fx-border-strong); stroke-width: 1; shape-rendering: crispEdges; }
 .chart__axis-title text { font-size: 11px; fill: var(--fx-text-muted); }
 .chart__reference line { stroke: var(--fx-text-muted); stroke-width: 1; shape-rendering: crispEdges; }
-.chart__reference text { font-size: 11px; fill: var(--fx-text); font-weight: 600; paint-order: stroke; stroke: var(--fx-surface); stroke-width: 3px; }
+.chart__legend-reference { stroke: var(--fx-text-muted); stroke-width: 1.5; }
+.chart__legend-item--reference strong { color: var(--fx-text); font-weight: 600; }
 .chart__mark { transition: opacity var(--fx-motion-fast); }
 .chart__mark--hover { opacity: 0.8; }
 .chart__dot { stroke: var(--fx-surface); stroke-width: 2; }
@@ -1022,14 +1023,15 @@
 
 /* ---- responsive ------------------------------------------------------------------- */
 
+.inspector--closed { display: none; }
 @media (max-width: 1440px) {
-  .inspector { position: fixed; right: 0; top: 54px; bottom: 28px; z-index: 30; box-shadow: var(--fx-shadow); }
-  .inspector--closed { display: none; }
   .chrome-button--search { min-width: 0; }
   .chrome-button--search .chrome-button__text { display: none; }
 }
-@media (min-width: 1441px) {
-  .inspector--closed { display: none; }
+/* Below 1280px the side panel floats over the content; from 1280px (a 1366 x 768 laptop)
+ * it takes its own column and the screens' two-column layouts stack beside it. */
+@media (max-width: 1279px) {
+  .inspector { position: fixed; right: 0; top: 54px; bottom: 28px; z-index: 30; box-shadow: var(--fx-shadow); }
 }
 @media (max-width: 1200px) {
   .overview { grid-template-columns: 1fr; }
@@ -1040,6 +1042,8 @@
   .version__actions { flex-direction: row; flex-wrap: wrap; }
   .model { grid-template-columns: 1fr; }
   .model__settings { position: static; max-height: none; }
+  .model__results { order: -1; }
+  .model__fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-items: start; }
   .editor { grid-template-columns: 1fr; }
   .editor__list { position: static; }
   .page { padding: var(--fx-space-5); }
@@ -1054,4 +1058,40 @@
   .start { grid-template-columns: 1fr; }
   .start__brand { padding: var(--fx-space-8); min-height: 260px; }
   .topbar__product, .topbar__chips { display: none; }
+}
+
+
+/* ---- laptop widths (1366 x 768 and up to 1440): tighter chrome, same layout ---------- */
+
+@media (max-width: 1440px) {
+  .page { padding: var(--fx-space-5) var(--fx-space-6) var(--fx-space-6); }
+  .summary__layer { padding: 0 var(--fx-space-5); grid-template-columns: 120px repeat(var(--figures, 7), minmax(80px, 1fr)); }
+  .figure { padding: 6px 10px 8px; }
+  .model { grid-template-columns: minmax(236px, 272px) minmax(0, 1fr); gap: var(--fx-space-4); }
+  .model__settings { padding: var(--fx-space-4); }
+  .editor { grid-template-columns: minmax(208px, 248px) minmax(0, 1fr); gap: var(--fx-space-4); }
+  .editor__form-head, .editor__form-body { padding-left: var(--fx-space-5); padding-right: var(--fx-space-5); }
+  .import__body { grid-template-columns: minmax(0, 1fr) minmax(272px, 320px); gap: var(--fx-space-4); }
+  .inspector { width: 300px; }
+  .years__input .form-field__input { min-width: 76px; }
+  .years__input select.form-field__input { min-width: 132px; }
+  .stat { min-width: 140px; padding: var(--fx-space-2) var(--fx-space-3); }
+}
+
+/* ---- narrow content: the side panel open on a laptop ------------------------------
+ * With the side panel open, the content is about 550px narrower; below about 880px of
+ * content the two-column layouts stack. (Media queries, not container queries: a
+ * container would become the containing block of the grid's fixed-position tooltips.) */
+
+@media (max-width: 1480px) {
+  .shell--inspector .model, .shell--inspector .editor, .shell--inspector .overview,
+  .shell--inspector .compare-grid { grid-template-columns: minmax(0, 1fr); }
+  .shell--inspector .model__settings, .shell--inspector .editor__list,
+  .shell--inspector .import__check { position: static; max-height: none; }
+  .shell--inspector .import__body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "check" "match" "preview"; }
+  .shell--inspector .version { grid-template-columns: minmax(0, 1fr); }
+  .shell--inspector .version__actions { flex-direction: row; flex-wrap: wrap; }
+  /* stacked, a model's results come first and its settings sit in columns below them */
+  .shell--inspector .model__results { order: -1; }
+  .shell--inspector .model__fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-items: start; }
 }

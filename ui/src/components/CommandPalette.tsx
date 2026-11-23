@@ -75,7 +75,7 @@ export function CommandPalette({ onFind }: Props) {
           hint: "Ctrl Shift Z", run: store.redo },
         { id: "recalc", group: "Actions", label: "Recalculate now", hint: "F9",
           keywords: "run pricing refresh", run: store.recalculate },
-        { id: "inspector", group: "Actions", label: store.inspectorOpen ? "Hide the inspector" : "Show the inspector",
+        { id: "inspector", group: "Actions", label: store.inspectorOpen ? "Hide the side panel" : "Show the side panel",
           run: () => store.setInspectorOpen(!store.inspectorOpen) },
       );
     }

@@ -18,7 +18,7 @@ const KIND_LABEL: Record<string, string> = {
 const SECTION_OF: Partial<Record<Route, string>> = {
   claims: "diag.claims", exposures: "diag.claims", contract: "diag.layer",
   experience: "experience", "burn-cost": "burn_cost", "freq-sev": "freq_sev",
-  "exposure-rating": "exposure", simulation: "aggregate", overview: "experience",
+  "exposure-rating": "exposure", simulation: "aggregate", overview: "experience", import: "diag.claims",
 };
 
 function show(value: unknown): string {

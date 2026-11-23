@@ -258,7 +258,7 @@ function Years({ table }: { table: YearTable }) {
   return (
     <section className="model__section" aria-labelledby="years-title">
       <h2 id="years-title" className="model__heading">Each year</h2>
-      <p className="model__lead">Set a year's method, a priori, weight or factor here; a gold cell is that year's own value. Untick a year to leave it out of the Cape Cod ELR or the weighted burn cost.</p>
+      <p className="model__lead">Set a year's method, a priori, weight or factor here; a gold cell is that year's own value. Untick a year to leave it out of the Cape Cod ELR or the weighted burn cost. Reported is the year's layer loss after the annual terms; To ultimate is its development factor.</p>
       <div className="table-wrap">
         <table className="table years">
           <thead>
