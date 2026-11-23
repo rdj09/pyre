@@ -93,6 +93,7 @@ class Hub:
 
 class BaseHandler(web.RequestHandler):
     hub: Hub
+    ACCEPTS: tuple[str, ...] = ("application/json",)  # request bodies a POST may carry
 
     def initialize(self, hub: Hub) -> None:
         self.hub = hub
@@ -110,7 +111,7 @@ class BaseHandler(web.RequestHandler):
             if self.request.headers.get(CSRF_HEADER) != "1":
                 raise web.HTTPError(403, "missing header")
             content_type = self.request.headers.get("Content-Type", "")
-            if self.request.body and not content_type.startswith("application/json"):
+            if self.request.body and not content_type.startswith(self.ACCEPTS):
                 raise web.HTTPError(415, "JSON only")
 
     def set_default_headers(self) -> None:
@@ -424,6 +425,40 @@ class NotesHandler(BaseHandler):
         self.run(lambda: self.api.save_note(body["section"], body["markdown"]))
 
 
+class ImportUploadHandler(BaseHandler):
+    """``POST /api/import/upload?entity=claims&filename=x.csv``: the file's bytes as the
+    body (``application/octet-stream``); nothing is saved."""
+
+    ACCEPTS = ("application/octet-stream",)
+
+    def post(self) -> None:
+        entity = self.get_argument("entity", "")
+        filename = self.get_argument("filename", "")
+        data = self.request.body or b""
+        self.run(lambda: self.api.import_upload(entity, filename, data))
+
+
+class ImportHandler(BaseHandler):
+    """``POST /api/import/<layout|check|load>``: ``{"id", "sheet", "header_row"}`` for
+    the columns, plus ``"mapping"`` and ``"dayfirst"`` to check or load."""
+
+    def post(self, action: str) -> None:
+        body = self.body()
+        job, sheet = str(body.get("id") or ""), str(body.get("sheet") or "")
+        header = body.get("header_row")
+        if action == "layout":
+            self.run(lambda: self.api.import_layout(job, sheet, header))
+            return
+        mapping = body.get("mapping")
+        if not isinstance(mapping, dict) or not isinstance(header, int):
+            self.reply({"error": "id, sheet, header_row and mapping are required"}, 400)
+            return
+        dayfirst = body.get("dayfirst", True) is not False
+        decimal_comma = body.get("decimal_comma") is True
+        command = self.api.import_check if action == "check" else self.api.import_load
+        self.run(lambda: command(job, sheet, header, mapping, dayfirst, decimal_comma))
+
+
 class ChangesHandler(BaseHandler):
     def get(self) -> None:
         try:
@@ -463,7 +498,7 @@ class FrontEndHandler(BaseHandler):
 
 
 # The front end's own screens (``ui/src/lib/router.tsx``): served index.html on reload.
-APP_ROUTES = ("start", "overview", "claims", "exposures", "contract", "experience",
+APP_ROUTES = ("start", "overview", "claims", "exposures", "import", "contract", "experience",
               "burn-cost", "freq-sev", "exposure-rating", "simulation", "changes", "versions",
               "compare", "report")
 
@@ -491,6 +526,8 @@ def routes(hub: Hub) -> list[tuple[str, type, dict[str, Any]]]:
         (r"/api/versions/(save|restore|copy|final)", VersionsHandler, kw),
         (r"/api/compare", CompareHandler, kw),
         (r"/api/notes", NotesHandler, kw),
+        (r"/api/import/upload", ImportUploadHandler, kw),
+        (r"/api/import/(layout|check|load)", ImportHandler, kw),
         (r"/api/report/?", ReportHandler, kw),
         (r"/api/report/(view|download)", ReportHandler, kw),
         (r"/", FrontEndHandler, kw),

@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 
 export type Route =
-  | "start" | "overview" | "claims" | "exposures" | "contract" | "experience" | "burn-cost"
+  | "start" | "overview" | "claims" | "exposures" | "import" | "contract" | "experience" | "burn-cost"
   | "freq-sev" | "exposure-rating" | "simulation" | "changes" | "versions" | "compare" | "report";
 
 /** Every screen, in the rail's order (``app/api/server.py`` APP_ROUTES serves them). */
@@ -22,7 +22,8 @@ export const SCREENS: { route: Route; label: string; group: string }[] = [
   { route: "compare", label: "Compare", group: "Review" },
   { route: "report", label: "Report", group: "Review" },
 ];
-export const ROUTES: Route[] = ["start", ...SCREENS.map((s) => s.route)];
+/** Screens reached from others rather than from the rail. */
+export const ROUTES: Route[] = ["start", "import", ...SCREENS.map((s) => s.route)];
 
 /** The model behind each analysis screen (``app/models_service.py`` MODEL_KEYS). */
 export const MODEL_OF: Partial<Record<Route, string>> = {
@@ -32,6 +33,7 @@ export const MODEL_OF: Partial<Record<Route, string>> = {
 
 export function screenLabel(route: Route | null): string {
   if (route === "start") return "Start";
+  if (route === "import") return "Import data";
   return SCREENS.find((s) => s.route === route)?.label ?? "";
 }
 

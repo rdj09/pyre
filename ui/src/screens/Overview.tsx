@@ -94,7 +94,9 @@ export function Overview() {
               <div>
                 <div className="health__value">{claims ? claims.count.toLocaleString("en-GB") : "None"}</div>
                 <div className="health__label">claims, {claims ? yearsText(claims.years) : "not loaded"}</div>
-                <button className="health__link" onClick={() => navigate("claims")}>Open claims</button>
+                {claims
+                  ? <button className="health__link" onClick={() => navigate("claims")}>Open claims</button>
+                  : <button className="health__link" onClick={() => navigate("import", false, "?entity=claims")}>Import claims</button>}
               </div>
               <div>
                 <div className="health__value">{claims ? claims.open.toLocaleString("en-GB") : "—"}</div>
@@ -107,7 +109,9 @@ export function Overview() {
               <div>
                 <div className="health__value">{exposures ? exposures.count.toLocaleString("en-GB") : "None"}</div>
                 <div className="health__label">exposures, {exposures ? yearsText(exposures.years) : "not loaded"}</div>
-                <button className="health__link" onClick={() => navigate("exposures")}>Open exposures</button>
+                {exposures
+                  ? <button className="health__link" onClick={() => navigate("exposures")}>Open exposures</button>
+                  : <button className="health__link" onClick={() => navigate("import", false, "?entity=exposures")}>Import exposures</button>}
               </div>
             </div>
           </section>

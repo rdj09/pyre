@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any, ClassVar
 
 from desktop import launcher
@@ -308,4 +310,65 @@ class TestModelsAndReview(unittest.TestCase):
         self.page.get_by_role("button", name="Notes").click()
         self.assertEqual(self.page.get_by_role("textbox", name="Aggregate / simulation note")
                          .input_value(), "Seed fixed at the default.")
+        self.assertEqual(self.errors, [])
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestImportInTheBrowser(unittest.TestCase):
+    """A file with mistakes is refused with each problem named; a clean one loads, and
+    one Undo takes it back."""
+
+    page: ClassVar["Page"]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        stack = contextlib.ExitStack()
+        cls.addClassCleanup(stack.close)
+        stack.enter_context(workbench_sandbox())
+        server = launcher.start_server()
+        stack.callback(server.stop)
+        cls.url = server.url
+        cls.files = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        p = stack.enter_context(sync_playwright())
+        browser = _launch(p)
+        stack.callback(browser.close)
+        cls.page = browser.new_page(viewport={"width": 1366, "height": 768})
+        cls.errors: list[str] = []
+        cls.page.on("pageerror", lambda e: cls.errors.append(str(e)))
+        cls.page.goto(server.url + "start")
+        cls.page.get_by_role("button", name="Open the demo project").click()
+        cls.page.wait_for_url("**/overview")
+        cls.page.locator(".overview").wait_for()
+
+    def choose(self, name: str, text: str) -> None:
+        path = self.files / name
+        path.write_text(text, encoding="utf-8")
+        self.page.goto(self.url + "claims")
+        self.page.get_by_role("button", name="Import claims").click()
+        self.page.wait_for_url("**/import?entity=claims")
+        self.page.set_input_files("input[type=file]", str(path))
+        self.page.get_by_role("heading", name="Match the columns").wait_for(timeout=10000)
+
+    def test_1_problems_are_named_and_nothing_loads(self):
+        self.choose("bad.csv", "Claim Ref,Ccy,Limit,Date of Loss,Dev Month,Paid,Incurred\n"
+                               "B1,USD,0,2022-01-05,12,100,200\n"
+                               "B1,USD,0,2022-01-05,twelve,100,200\n")
+        self.page.get_by_text("Row 3.").wait_for(timeout=10000)
+        self.assertIn("not a whole number", self.page.locator(".problems").inner_text())
+        self.assertTrue(self.page.get_by_role("button", name="Fix the problems to load")
+                        .is_disabled())
+
+    def test_2_a_clean_file_loads_and_undo_takes_it_back(self):
+        self.choose("good.csv", "Claim Ref,Ccy,Limit,Date of Loss,Dev Month,Paid,Incurred\n"
+                                "G1,USD,1000000,05/01/2022,12,100,200\n"
+                                "G1,USD,1000000,05/01/2022,24,150,400\n")
+        load = self.page.get_by_role("button", name="Load 1 claim", exact=True)
+        load.wait_for(timeout=10000)
+        self.page.wait_for_function("!document.querySelector('.import__load').disabled")
+        load.click()
+        self.page.wait_for_url("**/claims")
+        self.page.get_by_text("Imported 1 claim from good.csv.").wait_for(timeout=10000)
+        self.page.locator("#main").click(position={"x": 5, "y": 5})
+        self.page.keyboard.press("Control+z")
+        self.page.get_by_text("CLM001").first.wait_for(timeout=10000)
         self.assertEqual(self.errors, [])

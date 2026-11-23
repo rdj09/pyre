@@ -203,14 +203,15 @@ export class ApiError extends Error {
 async function request<T>(method: "GET" | "POST", path: string, body?: unknown,
                           signal?: AbortSignal): Promise<T> {
   let response: Response;
+  const raw = body instanceof Blob;  // a file to import, sent as it is
   try {
     response = await fetch(path, {
       method,
       signal,
       headers: method === "POST"
-        ? { "Content-Type": "application/json", "X-Freyja": "1" }
+        ? { "Content-Type": raw ? "application/octet-stream" : "application/json", "X-Freyja": "1" }
         : undefined,
-      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+      body: method === "POST" ? (raw ? body : JSON.stringify(body ?? {})) : undefined,
     });
   } catch (error) {
     if ((error as Error).name === "AbortError") throw error;
@@ -464,4 +465,60 @@ export const notes = {
   all: () => request<{ sections: NoteSection[] }>("GET", "/api/notes"),
   save: (section: string, markdown: string) =>
     request<{ note: NoteSection }>("POST", "/api/notes", { section, markdown }),
+};
+
+
+// -- import ----------------------------------------------------------------------------------
+
+export interface ImportColumn { index: number; name: string; letter: string; samples: string[] }
+export interface ImportField { key: string; label: string; kind: string; required: boolean; help: string; default: string }
+
+export interface ImportLayout {
+  id: string;
+  entity: "claims" | "exposures";
+  filename: string;
+  sheets: string[];
+  sheet: string;
+  header_row: number;
+  first_row: number;
+  last_row: number;
+  rows: number;
+  columns: ImportColumn[];
+  fields: ImportField[];
+  mapping: Record<string, string | null>;
+  replaces: { records: number; edits: number } | null;
+}
+
+export interface ImportProblem {
+  row: number | null; field: string; label: string; column: string | null;
+  message: string; severity: "error" | "warning";
+}
+
+export interface ImportCheck {
+  ok: boolean;
+  errors: number;
+  warnings: number;
+  problems: ImportProblem[];
+  more: number;
+  counts: { rows: number; claims?: number; exposures?: number; total?: number };
+  preview: { columns: { key: string; label: string; kind: string }[]; rows: unknown[][]; file_rows: number[] } | null;
+  replaces: { records: number; edits: number } | null;
+}
+
+export interface ImportRequest {
+  id: string;
+  sheet: string;
+  header_row: number;
+  mapping: Record<string, string | null>;
+  dayfirst: boolean;
+  decimal_comma: boolean;
+}
+
+export const importer = {
+  upload: (entity: string, file: File) =>
+    request<ImportLayout>("POST", `/api/import/upload?entity=${entity}&filename=${encodeURIComponent(file.name)}`, file),
+  layout: (id: string, sheet: string, header_row: number | null) =>
+    request<Omit<ImportLayout, "id">>("POST", "/api/import/layout", { id, sheet, header_row }),
+  check: (body: ImportRequest) => request<ImportCheck>("POST", "/api/import/check", body),
+  load: (body: ImportRequest) => request<{ text: string; state: Snapshot }>("POST", "/api/import/load", body),
 };

@@ -60,6 +60,10 @@ export function CommandPalette({ onFind }: Props) {
     if (project) {
       list.push(
         ...SCREENS.map((s) => go(s.route, s.label, KEYWORDS[s.route] ?? "")),
+        { id: "import-claims", group: "Actions", label: "Import claims", hint: "From a .csv or .xlsx file",
+          keywords: "load upload file excel csv loss run bordereau", run: () => navigate("import", false, "?entity=claims") },
+        { id: "import-exposures", group: "Actions", label: "Import exposures", hint: "From a .csv or .xlsx file",
+          keywords: "load upload file excel csv premium sum insured", run: () => navigate("import", false, "?entity=exposures") },
         { id: "classic", group: "Go to", label: "Classic workbench", hint: "The previous screens",
           keywords: "old panel diagnostics",
           run: () => { window.location.href = CLASSIC_URL; } },

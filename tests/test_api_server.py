@@ -250,3 +250,38 @@ class TestScreens(ApiServerTestCase):
         self.assertEqual(saved.code, 200)
         self.assertIn("<em>Seed fixed</em>", self.json(saved)["note"]["html"])
         self.assertEqual(self.post("/api/notes", {"section": "aggregate"}).code, 400)
+
+
+class TestImportOverHttp(ApiServerTestCase):
+    """A file is sent as raw bytes; only the upload takes a body that is not JSON."""
+
+    CSV = ("claim_id,currency,contract_limit,loss_date,development_month,cumulative_paid,"
+           "cumulative_incurred\nN1,USD,1000000,2022-01-05,12,100,200\n").encode()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.post("/api/projects/demo")
+
+    def upload(self, headers: dict):
+        return self.fetch("/api/import/upload?entity=claims&filename=new.csv", method="POST",
+                          body=self.CSV, headers=headers)
+
+    def test_upload_check_load(self):
+        raw = {"Content-Type": "application/octet-stream", "X-Freyja": "1"}
+        layout = self.json(self.upload(raw))
+        body = {"id": layout["id"], "sheet": layout["sheet"], "header_row": 1,
+                "mapping": layout["mapping"]}
+        self.assertTrue(self.json(self.post("/api/import/check", body))["ok"])
+        loaded = self.post("/api/import/load", body)
+        self.assertEqual(loaded.code, 200)
+        self.assertEqual(self.json(loaded)["state"]["data"]["claims"]["count"], 1)
+        self.assertEqual(self.post("/api/import/check", {**body, "header_row": "1"}).code, 400)
+
+    def test_upload_needs_the_header_and_raw_bytes(self):
+        self.assertEqual(self.upload({"Content-Type": "application/octet-stream"}).code, 403)
+        self.assertEqual(self.upload({"Content-Type": "text/plain", "X-Freyja": "1"}).code, 415)
+        # and the JSON routes still refuse raw bytes
+        response = self.fetch("/api/import/check", method="POST", body=self.CSV,
+                              headers={"Content-Type": "application/octet-stream",
+                                       "X-Freyja": "1"})
+        self.assertEqual(response.code, 415)

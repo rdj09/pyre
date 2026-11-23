@@ -1,11 +1,12 @@
 // Claims and exposures: the editable grid with its toolbar. Edits go straight to the
 // project; the pricing summary above updates as soon as the calculation does.
 
-import { RotateCcw, Search } from "lucide-react";
+import { RotateCcw, Search, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DataGrid, type CellTarget, type DataGridHandle } from "../components/DataGrid";
 import { ChartGrid, type ChartSpec } from "../components/Chart";
 import { api, ApiError, models, type Grid, type GridRow } from "../lib/api";
+import { useRouter } from "../lib/router";
 import { useStore } from "../lib/store";
 
 /** ``grid`` with ``field`` set to ``value`` on row ``key`` (on every row of the claim for a
@@ -33,6 +34,7 @@ interface Props {
 
 export function DataScreen({ entity, focusKey, onFocused }: Props) {
   const store = useStore();
+  const { navigate } = useRouter();
   const { snapshot, prefs } = store;
   const [view, setView] = useState<"by_claim" | "by_row">("by_claim");
   const [mode, setMode] = useState<"grid" | "charts">("grid");
@@ -123,6 +125,9 @@ export function DataScreen({ entity, focusKey, onFocused }: Props) {
               <RotateCcw size={14} aria-hidden="true" /> Revert {edits === 1 ? "the edit" : `all ${edits} edits`}
             </button>
           )}
+          <button className="button button--small" onClick={() => navigate("import", false, `?entity=${entity}`)}>
+            <Upload size={14} aria-hidden="true" /> Import {entity}
+          </button>
         </div>
       </div>
 

@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 import pandas as pd
 
-from app.api import editors
+from app.api import editors, imports
 from app.api import models as model_pages
 from app.api import versions as version_pages
 from app.audit import (
@@ -339,6 +340,7 @@ class WorkbenchApi:
         self.rev = 0
         self.message: Optional[dict[str, str]] = None  # shown once on the Start screen
         self._last_fingerprint: tuple = ()
+        self._imports: dict[str, ImportJob] = {}  # files read, waiting to be checked
 
     # -- lifecycle --------------------------------------------------------------------------
 
@@ -710,6 +712,158 @@ class WorkbenchApi:
             raise ApiError("Name the year.") from exc
         change = self._editor(lambda: model_pages.year_change(self.state, y, column, value))
         return self._settings_change("burn_cost", change)
+
+    # -- import ----------------------------------------------------------------------------
+
+    def import_upload(self, entity: str, filename: str, data: bytes) -> dict[str, Any]:
+        """Read a claims or exposures file; nothing is saved. Returns its sheets, the
+        header row found, its columns and the suggested match to the workbench's fields."""
+        if entity not in imports.TARGETS:
+            raise ApiError("Import claims or exposures.")
+        self._session()
+        try:
+            sheets = imports.read_file(filename or "data.csv", data)
+        except imports.FileReadError as exc:
+            raise ApiError(str(exc)) from exc
+        job_id = secrets.token_hex(8)
+        while len(self._imports) >= 4:  # keep the last few files only
+            self._imports.pop(next(iter(self._imports)))
+        self._imports[job_id] = ImportJob(entity, filename or "data.csv", sheets)
+        names = list(sheets)
+        wanted = "claims" if entity == "claims" else "exposures"
+        sheet = next((n for n in names if n.strip().lower() == wanted), names[0])
+        return {"id": job_id, **self._import_layout(job_id, sheet, None)}
+
+    def _job(self, job_id: str) -> "ImportJob":
+        job = self._imports.get(job_id)
+        if job is None:
+            raise ApiError("That file is no longer open; choose it again.", status=404)
+        return job
+
+    def _import_layout(self, job_id: str, sheet: str, header_row: Optional[int]
+                       ) -> dict[str, Any]:
+        job = self._job(job_id)
+        if sheet not in job.sheets:
+            raise ApiError(f"There is no sheet {sheet!r} in the file.")
+        raw = job.sheets[sheet]
+        header = imports.detect_header(raw) if header_row is None else \
+            self._header(raw, header_row)
+        columns = imports.columns_of(raw, header)
+        return {
+            "entity": job.entity, "filename": job.filename, "sheets": list(job.sheets),
+            "sheet": sheet, "header_row": imports.file_row(raw, header),
+            "rows": len(raw) - header - 1, "first_row": imports.file_row(raw, 0),
+            "last_row": imports.file_row(raw, len(raw) - 1),
+            "columns": columns, "fields": imports.options_for(job.entity),
+            "mapping": imports.suggest_mapping(job.entity, [c["name"] for c in columns]),
+            "replaces": self._import_replaces(job.entity),
+        }
+
+    def import_layout(self, job_id: str, sheet: str, header_row: Optional[int]
+                      ) -> dict[str, Any]:
+        """The columns and suggested match for another sheet or header row."""
+        return self._import_layout(job_id, sheet, header_row)
+
+    def _import_replaces(self, entity: str) -> Optional[dict[str, Any]]:
+        data = self.state.claims if entity == "claims" else self.state.exposures
+        if data is None:
+            return None
+        edits = sum(1 for (e, _k, _f) in self._edited_cells(entity) if e == entity)
+        return {"records": len(data), "edits": edits}
+
+    def _import_build(self, job_id: str, sheet: str, header_row: int,
+                      mapping: Mapping[str, Any], dayfirst: bool,
+                      decimal_comma: bool = False) -> tuple[Any, Any]:
+        job = self._job(job_id)
+        if sheet not in job.sheets:
+            raise ApiError(f"There is no sheet {sheet!r} in the file.")
+        raw = job.sheets[sheet]
+        header = self._header(raw, header_row)
+        clean = {str(k): (str(v) if v else None) for k, v in mapping.items()
+                 if k in imports.TARGET_KEYS[job.entity]}
+        built = imports.build(job.entity, raw, header, clean, dayfirst=bool(dayfirst),
+                              decimal_comma=decimal_comma)
+        return job, (built, clean)
+
+    @staticmethod
+    def _header(raw: pd.DataFrame, header_row: Any) -> int:
+        try:
+            return imports.header_position(raw, int(header_row))
+        except (TypeError, ValueError) as exc:
+            raise ApiError(str(exc) if isinstance(exc, ValueError) and "Row" in str(exc)
+                           else "Choose the row with the column names.") from exc
+
+    def import_check(self, job_id: str, sheet: str, header_row: int,
+                     mapping: Mapping[str, Any], dayfirst: bool = True,
+                     decimal_comma: bool = False) -> dict[str, Any]:
+        """Every problem the file has with this match, a preview, and what loading does.
+        Nothing is saved."""
+        job, (built, clean) = self._import_build(job_id, sheet, header_row, mapping, dayfirst,
+                                                 decimal_comma)
+        entity = job.entity
+        if built.errors == 0 and not built.frame.empty:
+            try:
+                data = imports.to_pyre(entity, built)
+            except (ValueError, KeyError, TypeError) as exc:
+                built.problems.append(imports.Problem(None, "", str(exc)))
+                data = None
+        else:
+            data = None
+        listed = sorted(built.problems, key=lambda p: (p.severity != "error", p.row or 0))
+        frame = imports.to_workbench_frame(entity, built) if not built.frame.empty else None
+        preview = None
+        if frame is not None:
+            head = frame.head(imports.PREVIEW_ROWS)
+            preview = {
+                "columns": [{"key": c, "label": imports.TARGET_KEYS[entity][c].label,
+                             "kind": imports.TARGET_KEYS[entity][c].kind} for c in head.columns],
+                "rows": [[_json_cell(v) for v in row] for row in
+                         head.itertuples(index=False, name=None)],
+                "file_rows": built.file_rows[:imports.PREVIEW_ROWS],
+            }
+        counts: dict[str, Any] = {"rows": len(built.file_rows)}
+        key = "claim_id" if entity == "claims" else "exposure_id"
+        if key in built.frame:
+            counts[entity] = len({v for v in built.frame[key] if v is not None})
+        if data is not None and entity == "exposures":
+            counts["total"] = float(sum(e.exposure_values.exposure_value for e in data))
+        errors = sum(1 for p in built.problems if p.severity == "error")
+        return {
+            "ok": data is not None and errors == 0, "errors": errors,
+            "warnings": sum(1 for p in built.problems if p.severity == "warning"),
+            "problems": [p.to_dict(entity, clean) for p in listed[:imports.MAX_PROBLEMS]],
+            "more": max(0, len(listed) - imports.MAX_PROBLEMS),
+            "counts": counts, "preview": preview,
+            "replaces": self._import_replaces(entity),
+        }
+
+    def import_load(self, job_id: str, sheet: str, header_row: int,
+                    mapping: Mapping[str, Any], dayfirst: bool = True,
+                    decimal_comma: bool = False) -> dict[str, Any]:
+        """Load the file as the project's claims or exposures -- one change, undoable --
+        only if the check finds no errors."""
+        check = self.import_check(job_id, sheet, header_row, mapping, dayfirst, decimal_comma)
+        if not check["ok"]:
+            raise ApiError("The file still has problems; fix them and check again.",
+                           problems=[p for p in check["problems"]
+                                     if p["severity"] == "error"][:20])
+        job, (built, _clean) = self._import_build(job_id, sheet, header_row, mapping, dayfirst,
+                                                  decimal_comma)
+        data = imports.to_pyre(job.entity, built)
+        source = f"import: {job.filename}" + (f" ({sheet})" if len(job.sheets) > 1 else "")
+        try:
+            if job.entity == "claims":
+                self.state.set_loaded_data(claims=data, source=source)
+            else:
+                self.state.set_loaded_data(exposures=data, source=source)
+        except _REJECTED as exc:
+            raise ApiError(f"The file was not loaded: {exc}") from exc
+        self.state.mark_inputs_changed()
+        self._imports.pop(job_id, None)
+        self.bump()
+        noun = "claim" if job.entity == "claims" else "exposure"
+        return {"text": f"Imported {len(data):,} {noun}{'' if len(data) == 1 else 's'} from "
+                        f"{job.filename}.", "state": self.snapshot()}
 
     # -- notes ------------------------------------------------------------------------------
 
@@ -1252,6 +1406,23 @@ class WorkbenchApi:
             original = current = None
         return {"entity": entity, "key": key, "field": field, "history": rows,
                 "original": _json(original), "current": _json(current)}
+
+
+@dataclass
+class ImportJob:
+    """A file read for import: its sheets as raw cells, until it is loaded or dropped."""
+
+    entity: str
+    filename: str
+    sheets: dict[str, pd.DataFrame]
+
+
+def _json_cell(value: Any) -> Any:
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 _SAFE_HREF = re.compile(r"^(https?:|mailto:|#)", re.IGNORECASE)

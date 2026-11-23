@@ -13,6 +13,7 @@ import { Changes } from "./screens/Changes";
 import { Compare } from "./screens/Compare";
 import { Contract } from "./screens/Contract";
 import { DataScreen } from "./screens/DataScreen";
+import { Import } from "./screens/Import";
 import { ModelScreen } from "./screens/ModelScreen";
 import { Overview } from "./screens/Overview";
 import { Report } from "./screens/Report";
@@ -117,6 +118,8 @@ export function App() {
     screen = <Changes />;
   } else if (route === "contract") {
     screen = <Contract />;
+  } else if (route === "import") {
+    screen = <Import key={window.location.search} />;
   } else if (route && MODEL_OF[route]) {
     screen = <ModelScreen key={route} route={route} model={MODEL_OF[route]!} />;
   } else if (route === "versions") {
